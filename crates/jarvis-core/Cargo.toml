@@ -1,0 +1,44 @@
+[package]
+name = "jarvis-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Núcleo de JARVIS: configuración, memoria, LLM, herramientas y agente"
+
+[lib]
+name = "jarvis_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+sysinfo.workspace = true
+tracing.workspace = true
+enigo = "0.6"
+arboard = "3"
+xcap = "0.10"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Shutdown",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_WindowsAndMessaging",
+] }

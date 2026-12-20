@@ -1,0 +1,17 @@
+# Build
+/target/
+
+# Datos locales del usuario (claves, memoria, modelos, logs)
+/data/
+*.log
+
+# Entorno de Freebuff
+/.freebuff/
+
+# IDE / SO
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store

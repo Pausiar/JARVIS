@@ -1,0 +1,26 @@
+[package]
+name = "jarvis-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Voz de JARVIS: captura de audio, VAD, wake word, Whisper local y TTS"
+
+[lib]
+name = "jarvis_voice"
+path = "src/lib.rs"
+
+[dependencies]
+jarvis-core = { path = "../jarvis-core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+cpal = "0.18"
+candle-core = "0.11"
+candle-nn = "0.11"
+candle-transformers = "0.11"
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+
+[target.'cfg(windows)'.dependencies]
+tts = "0.26"

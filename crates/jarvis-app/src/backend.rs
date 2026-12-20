@@ -1,0 +1,681 @@
+//! Backend de JARVIS: hilo con runtime tokio, agente, herramientas, voz y TTS.
+//! La interfaz (o el modo texto) solo envía `Command` y recibe `AppEvent`.
+
+use jarvis_core::agent::{Agent, ConfirmBroker};
+use jarvis_core::config::{Config, Paths};
+use jarvis_core::events::{AppEvent, AssistantState, Events};
+use jarvis_core::fastpath;
+use jarvis_core::llm::Router;
+use jarvis_core::memory::Memory;
+use jarvis_core::text::{normalize, truncate_chars, SentenceSplitter};
+use jarvis_core::tools::{build_registry, ToolRegistry};
+use jarvis_voice::{spawn_capture, spawn_tts, Segmenter, TtsHandle, VadConfig, VadEvent, WhisperEngine};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+pub enum Command {
+    /// Orden escrita por el usuario.
+    Ask(String),
+    /// Orden transcrita desde el micrófono.
+    VoiceTranscript(String),
+    /// Respuesta a una confirmación (id, aprobado).
+    Confirm(u64, bool),
+    /// Detener pensamiento / voz (barge-in).
+    Interrupt,
+    /// Push-to-talk: true = grabar una frase, false = cancelar.
+    SetPtt(bool),
+    SetTts(bool),
+    SetWake(bool),
+    RecheckProviders,
+    Shutdown,
+}
+
+pub struct BackendChannels {
+    pub cmd_tx: UnboundedSender<Command>,
+    pub events_rx: UnboundedReceiver<AppEvent>,
+    pub state: Arc<AtomicU8>,
+    pub level: Arc<AtomicU32>,
+    pub tts_enabled: Arc<AtomicBool>,
+    pub wake_enabled: Arc<AtomicBool>,
+    pub cfg: Config,
+    pub paths: Paths,
+}
+
+struct Core {
+    cfg: Arc<Config>,
+    paths: Paths,
+    events: Events,
+    memory: Arc<Memory>,
+    router: Arc<Router>,
+    tools: Arc<ToolRegistry>,
+    agent: Arc<Agent>,
+    confirm: Arc<ConfirmBroker>,
+    state: Arc<AtomicU8>,
+    tts_enabled: Arc<AtomicBool>,
+    wake_enabled: Arc<AtomicBool>,
+    tts: Option<TtsHandle>,
+    busy: Arc<AtomicBool>,
+    ptt: Arc<AtomicBool>,
+    current: Mutex<Option<(u64, Arc<AtomicBool>)>>,
+    next_task: AtomicU64,
+    cmd_tx: UnboundedSender<Command>,
+}
+
+impl Core {
+    fn state_now(&self) -> AssistantState {
+        AssistantState::from_code(self.state.load(Ordering::SeqCst))
+    }
+
+    fn set_state(&self, s: AssistantState) {
+        let prev = AssistantState::from_code(self.state.swap(s.code(), Ordering::SeqCst));
+        if prev != s {
+            self.events.state(s);
+        }
+    }
+
+    fn stop_speaking(&self) {
+        if let Some(t) = &self.tts {
+            t.stop();
+        }
+        if self.state_now() == AssistantState::Speaking {
+            let next = if self.busy.load(Ordering::SeqCst) {
+                AssistantState::Thinking
+            } else {
+                AssistantState::Idle
+            };
+            self.set_state(next);
+        }
+    }
+
+    fn interrupt(&self) {
+        if let Some((_, c)) = self.current.lock().unwrap().as_ref() {
+            c.store(true, Ordering::SeqCst);
+        }
+        self.confirm.deny_all();
+        self.ptt.store(false, Ordering::SeqCst);
+        if let Some(t) = &self.tts {
+            t.stop();
+        }
+        self.set_state(AssistantState::Idle);
+    }
+
+    fn finish_task(&self, task_id: u64) {
+        {
+            let mut cur = self.current.lock().unwrap();
+            match cur.as_ref() {
+                Some((cid, _)) if *cid == task_id => *cur = None,
+                _ => return,
+            }
+        }
+        self.busy.store(false, Ordering::SeqCst);
+        if self.state_now() != AssistantState::Speaking {
+            self.set_state(AssistantState::Idle);
+        }
+    }
+}
+
+/// Arranca el backend en su propio hilo y devuelve los canales de la interfaz.
+pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
+    let (cmd_tx, cmd_rx) = unbounded_channel::<Command>();
+    let (ui_tx, events_rx) = unbounded_channel::<AppEvent>();
+    let (internal_tx, internal_rx) = unbounded_channel::<AppEvent>();
+    let events = Events::new(internal_tx);
+    let state = Arc::new(AtomicU8::new(AssistantState::Idle.code()));
+    let level = Arc::new(AtomicU32::new(0f32.to_bits()));
+    let tts_enabled = Arc::new(AtomicBool::new(cfg.tts_enabled));
+    let wake_enabled = Arc::new(AtomicBool::new(cfg.wake_word_enabled));
+
+    let cmd_tx_backend = cmd_tx.clone();
+    let cfg_for_thread = cfg.clone();
+    let paths_for_thread = paths.clone();
+    let state_for_thread = state.clone();
+    let level_for_thread = level.clone();
+    let tts_enabled_for_thread = tts_enabled.clone();
+    let wake_enabled_for_thread = wake_enabled.clone();
+
+    std::thread::Builder::new()
+        .name("jarvis-backend".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    tracing::error!("No se pudo crear el runtime: {e}");
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let cfg = Arc::new(cfg_for_thread);
+                let paths = paths_for_thread;
+
+                let memory = match Memory::open(&paths.memory_db) {
+                    Ok(m) => Arc::new(m),
+                    Err(e) => {
+                        tracing::error!("Memoria SQLite no disponible: {e}; usando memoria en RAM");
+                        Arc::new(Memory::open_in_memory().expect("memoria en RAM"))
+                    }
+                };
+                let router = Arc::new(Router::from_config(&cfg));
+                let tools = Arc::new(build_registry(&cfg, &paths, memory.clone()));
+                let confirm = Arc::new(ConfirmBroker::new());
+                let agent = Arc::new(Agent::new(
+                    router.clone(),
+                    tools.clone(),
+                    memory.clone(),
+                    (*cfg).clone(),
+                    confirm.clone(),
+                ));
+
+                let busy = Arc::new(AtomicBool::new(false));
+
+                // TTS (se crea siempre para poder activarlo/desactivarlo en caliente)
+                let tts = {
+                    let ev = events.clone();
+                    let st = state_for_thread.clone();
+                    let bz = busy.clone();
+                    spawn_tts(
+                        cfg.tts_rate,
+                        cfg.tts_voice.clone(),
+                        cfg.language.clone(),
+                        Arc::new(move |speaking: bool| {
+                            if speaking {
+                                st.store(AssistantState::Speaking.code(), Ordering::SeqCst);
+                                ev.emit(AppEvent::State(AssistantState::Speaking));
+                            } else if !bz.load(Ordering::SeqCst)
+                                && st.load(Ordering::SeqCst) == AssistantState::Speaking.code()
+                            {
+                                st.store(AssistantState::Idle.code(), Ordering::SeqCst);
+                                ev.emit(AppEvent::State(AssistantState::Idle));
+                            }
+                        }),
+                    )
+                };
+
+                let core = Arc::new(Core {
+                    cfg: cfg.clone(),
+                    paths: paths.clone(),
+                    events: events.clone(),
+                    memory,
+                    router: router.clone(),
+                    tools,
+                    agent,
+                    confirm,
+                    state: state_for_thread.clone(),
+                    tts_enabled: tts_enabled_for_thread,
+                    wake_enabled: wake_enabled_for_thread,
+                    tts,
+                    busy,
+                    ptt: Arc::new(AtomicBool::new(false)),
+                    current: Mutex::new(None),
+                    next_task: AtomicU64::new(0),
+                    cmd_tx: cmd_tx_backend,
+                });
+
+                // Reenviar eventos a la interfaz y alimentar al TTS con el streaming.
+                tokio::spawn(forward_events(
+                    internal_rx,
+                    ui_tx,
+                    core.tts.clone(),
+                    core.tts_enabled.clone(),
+                ));
+
+                // Comprobar proveedores de IA en segundo plano.
+                {
+                    let r = core.router.clone();
+                    let e = events.clone();
+                    tokio::spawn(async move {
+                        let status = r.health().await;
+                        e.emit(AppEvent::Providers(status));
+                    });
+                }
+
+                // Micrófono + hilo de voz.
+                let mic_available = Arc::new(AtomicBool::new(false));
+                if cfg.mic_enabled {
+                    let (audio_tx, audio_rx) = std::sync::mpsc::channel::<Vec<f32>>();
+                    let err_events = events.clone();
+                    let mic_flag = mic_available.clone();
+                    spawn_capture(
+                        audio_tx,
+                        level_for_thread,
+                        Arc::new(move |msg| {
+                            mic_flag.store(false, Ordering::SeqCst);
+                            err_events.emit(AppEvent::Notice(format!("Micrófono: {msg}")));
+                        }),
+                    );
+                    mic_available.store(true, Ordering::SeqCst);
+                    spawn_voice_worker(core.clone(), audio_rx);
+                } else {
+                    events.emit(AppEvent::Notice(
+                        "Micrófono desactivado en la configuración.".into(),
+                    ));
+                }
+
+                // Bucle de comandos.
+                let mut cmd_rx = cmd_rx;
+                while let Some(cmd) = cmd_rx.recv().await {
+                    match cmd {
+                        Command::Ask(text) => handle_input(&core, text, false),
+                        Command::VoiceTranscript(text) => handle_input(&core, text, true),
+                        Command::Confirm(id, ok) => core.confirm.resolve(id, ok),
+                        Command::Interrupt => core.interrupt(),
+                        Command::SetTts(on) => {
+                            core.tts_enabled.store(on, Ordering::SeqCst);
+                            if !on {
+                                if let Some(t) = &core.tts {
+                                    t.stop();
+                                }
+                            }
+                        }
+                        Command::SetWake(on) => {
+                            core.wake_enabled.store(on, Ordering::SeqCst);
+                            events.emit(AppEvent::Notice(
+                                if on {
+                                    "Wake word activada. Diga su nombre para hablar."
+                                } else {
+                                    "Wake word desactivada."
+                                }
+                                .into(),
+                            ));
+                        }
+                        Command::SetPtt(on) => {
+                            if on {
+                                if !mic_available.load(Ordering::SeqCst) {
+                                    events.emit(AppEvent::Notice(
+                                        "Micrófono no disponible. Revise la configuración de audio."
+                                            .into(),
+                                    ));
+                                } else {
+                                    core.stop_speaking();
+                                    core.ptt.store(true, Ordering::SeqCst);
+                                    core.set_state(AssistantState::Recording);
+                                }
+                            } else {
+                                core.ptt.store(false, Ordering::SeqCst);
+                                if core.state_now() == AssistantState::Recording {
+                                    core.set_state(AssistantState::Idle);
+                                }
+                            }
+                        }
+                        Command::RecheckProviders => {
+                            let r = core.router.clone();
+                            let e = events.clone();
+                            tokio::spawn(async move {
+                                let status = r.health().await;
+                                e.emit(AppEvent::Providers(status));
+                            });
+                        }
+                        Command::Shutdown => break,
+                    }
+                }
+                if let Some(t) = &core.tts {
+                    t.shutdown();
+                }
+            });
+        })
+        .expect("no se pudo crear el hilo del backend");
+
+    BackendChannels {
+        cmd_tx,
+        events_rx,
+        state,
+        level,
+        tts_enabled,
+        wake_enabled,
+        cfg,
+        paths,
+    }
+}
+
+/// Decide si una frase es una orden para callar/detener.
+fn is_stop_phrase(norm: &str) -> bool {
+    matches!(
+        norm,
+        "callate" | "silencio" | "para" | "detente" | "stop" | "basta" | "chiton" | "shh"
+            | "quieto" | "quieta"
+    ) || norm.contains("deja de hablar")
+        || norm.contains("para de hablar")
+        || norm.contains("stop talking")
+}
+
+fn handle_input(core: &Arc<Core>, text: String, from_voice: bool) {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+
+    if core.busy.load(Ordering::SeqCst) {
+        if !from_voice {
+            return; // la interfaz ya desactiva el envío mientras está ocupado
+        }
+        // Barge-in: interrumpir lo actual y procesar la nueva orden cuando termine.
+        core.interrupt();
+        let tx = core.cmd_tx.clone();
+        let c = core.clone();
+        tokio::spawn(async move {
+            for _ in 0..120 {
+                if !c.busy.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let _ = tx.send(Command::VoiceTranscript(text));
+        });
+        return;
+    }
+
+    let norm = normalize(&text);
+
+    // «Cállate» / «silencio» / «para»
+    if is_stop_phrase(&norm) {
+        if from_voice {
+            core.events.emit(AppEvent::Transcript(text));
+        }
+        if core.busy.load(Ordering::SeqCst) {
+            core.interrupt();
+        } else {
+            core.stop_speaking();
+            core.set_state(AssistantState::Idle);
+            core.events.emit(AppEvent::Response {
+                text: String::new(),
+                tools: vec![],
+                cancelled: true,
+            });
+        }
+        return;
+    }
+
+    core.stop_speaking();
+    if from_voice {
+        core.events.emit(AppEvent::Transcript(text.clone()));
+    }
+    core.events.state(AssistantState::Thinking);
+
+    let task_id = core.next_task.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancel = Arc::new(AtomicBool::new(false));
+    *core.current.lock().unwrap() = Some((task_id, cancel.clone()));
+    core.busy.store(true, Ordering::SeqCst);
+
+    let core = core.clone();
+    tokio::spawn(async move {
+        // 1) Atajos locales instantáneos (sin LLM).
+        let c2 = core.clone();
+        let t2 = text.clone();
+        let fast = tokio::task::spawn_blocking(move || {
+            fastpath::try_handle(&t2, &c2.tools, &c2.memory, c2.cfg.as_ref())
+        })
+        .await
+        .unwrap_or(None);
+
+        if let Some(resp) = fast {
+            core.memory.save_message("user", &text);
+            core.memory.save_message("assistant", &resp);
+            if !cancel.load(Ordering::Relaxed) {
+                core.events.emit(AppEvent::Response {
+                    text: resp,
+                    tools: vec![],
+                    cancelled: false,
+                });
+            }
+        } else if !cancel.load(Ordering::Relaxed) {
+            core.agent.run(&text, &core.events, &cancel).await;
+        }
+        core.finish_task(task_id);
+    });
+}
+
+/// Reenvía los eventos internos a la interfaz. Mientras llega el streaming,
+/// divide el texto en frases y las manda al TTS (voz desde la primera frase).
+async fn forward_events(
+    mut internal_rx: UnboundedReceiver<AppEvent>,
+    ui_tx: UnboundedSender<AppEvent>,
+    tts: Option<TtsHandle>,
+    tts_enabled: Arc<AtomicBool>,
+) {
+    let mut splitter = SentenceSplitter::new();
+    let mut streamed = false;
+    while let Some(ev) = internal_rx.recv().await {
+        match &ev {
+            AppEvent::State(AssistantState::Thinking) => {
+                splitter = SentenceSplitter::new();
+                streamed = false;
+            }
+            AppEvent::Delta(d) => {
+                if tts_enabled.load(Ordering::Relaxed) {
+                    if let Some(t) = &tts {
+                        for s in splitter.push(d) {
+                            t.speak(s);
+                        }
+                        streamed = true;
+                    }
+                }
+            }
+            AppEvent::Response {
+                text, cancelled, ..
+            } => {
+                if let Some(t) = &tts {
+                    if *cancelled {
+                        t.stop();
+                    } else if tts_enabled.load(Ordering::Relaxed) {
+                        if streamed {
+                            if let Some(rest) = splitter.flush() {
+                                t.speak(rest);
+                            }
+                        } else if !text.trim().is_empty() {
+                            t.speak(text.clone());
+                        }
+                    }
+                }
+                splitter = SentenceSplitter::new();
+                streamed = false;
+            }
+            _ => {}
+        }
+        let _ = ui_tx.send(ev);
+    }
+}
+
+fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f32>>) {
+    let cfg = core.cfg.clone();
+    let events = core.events.clone();
+    let state = core.state.clone();
+    let busy = core.busy.clone();
+    let wake_enabled = core.wake_enabled.clone();
+    let ptt = core.ptt.clone();
+    let cmd_tx = core.cmd_tx.clone();
+    let models_root = core.paths.models.clone();
+
+    std::thread::Builder::new()
+        .name("jarvis-voz".into())
+        .spawn(move || {
+            let progress_events = events.clone();
+            let mut engine = WhisperEngine::new(
+                models_root,
+                cfg.whisper_model.clone(),
+                cfg.whisper_language.clone(),
+                move |msg| progress_events.status(msg),
+            );
+            match engine.ensure_loaded() {
+                Ok(()) => events.status("Voz lista (Whisper local)."),
+                Err(e) => {
+                    tracing::error!("Whisper no disponible: {e:#}");
+                    events.emit(AppEvent::Error(format!(
+                        "No se pudo cargar el modelo de voz: {}",
+                        truncate_chars(&e.to_string(), 200)
+                    )));
+                }
+            }
+            let mut segmenter = Segmenter::new(VadConfig {
+                min_threshold: cfg.vad_threshold,
+                ..VadConfig::default()
+            });
+            let wake = normalize(&cfg.wake_word);
+            let mut awaiting_until: Option<Instant> = None;
+
+            loop {
+                match audio_rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(samples) => {
+                        for ev in segmenter.feed(&samples) {
+                            let VadEvent::Segment(audio) = ev else { continue };
+                            let is_ptt = ptt.swap(false, Ordering::SeqCst);
+                            let text = match engine.transcribe(&audio) {
+                                Ok(t) => t,
+                                Err(e) => {
+                                    tracing::warn!("Whisper falló: {e:#}");
+                                    events.emit(AppEvent::Error(format!(
+                                        "Voz: {}",
+                                        truncate_chars(&e.to_string(), 160)
+                                    )));
+                                    continue;
+                                }
+                            };
+                            let text = text.trim().to_string();
+                            if text.is_empty() {
+                                if is_ptt && state.load(Ordering::SeqCst) == AssistantState::Recording.code() {
+                                    state.store(AssistantState::Idle.code(), Ordering::SeqCst);
+                                    events.emit(AppEvent::State(AssistantState::Idle));
+                                    events.status("No le he oído nada.");
+                                }
+                                continue;
+                            }
+                            tracing::info!("Voz → {text}");
+                            let norm = normalize(&text);
+                            let has_wake = wake_match(&norm, &wake);
+                            let in_window = awaiting_until
+                                .map(|t| Instant::now() < t)
+                                .unwrap_or(false);
+
+                            if is_ptt {
+                                let _ = cmd_tx.send(Command::VoiceTranscript(text));
+                            } else if has_wake && wake_enabled.load(Ordering::Relaxed) {
+                                // Barge-in si estaba hablando u ocupado.
+                                if state.load(Ordering::SeqCst) == AssistantState::Speaking.code()
+                                    || busy.load(Ordering::SeqCst)
+                                {
+                                    let _ = cmd_tx.send(Command::Interrupt);
+                                }
+                                let rest = strip_wake(&text, &wake);
+                                if rest.chars().filter(|c| c.is_alphanumeric()).count() >= 2 {
+                                    awaiting_until = None;
+                                    let _ = cmd_tx.send(Command::VoiceTranscript(rest));
+                                } else {
+                                    awaiting_until = Some(Instant::now() + Duration::from_secs(8));
+                                    if !busy.load(Ordering::SeqCst) {
+                                        state.store(AssistantState::Listening.code(), Ordering::SeqCst);
+                                        events.emit(AppEvent::State(AssistantState::Listening));
+                                        events.status("Le escucho…");
+                                    }
+                                }
+                            } else if in_window {
+                                awaiting_until = None;
+                                let _ = cmd_tx.send(Command::VoiceTranscript(text));
+                            }
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Some(t) = awaiting_until {
+                            if Instant::now() >= t {
+                                awaiting_until = None;
+                                if state.load(Ordering::SeqCst)
+                                    == AssistantState::Listening.code()
+                                    && !busy.load(Ordering::SeqCst)
+                                {
+                                    state.store(AssistantState::Idle.code(), Ordering::SeqCst);
+                                    events.emit(AppEvent::State(AssistantState::Idle));
+                                }
+                            }
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })
+        .ok();
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Wake word difusa ("jarvis" / "yarvis" / "harvis" / "jarbis")
+// ─────────────────────────────────────────────────────────────────────
+
+fn canon_wake(s: &str) -> String {
+    let mut w = normalize(s);
+    w = w.replace('v', "b");
+    if w.starts_with('y') || w.starts_with('h') {
+        w = format!("j{}", &w[1..]);
+    }
+    w
+}
+
+fn wake_match(norm: &str, wake: &str) -> bool {
+    let target = canon_wake(wake);
+    if target.is_empty() {
+        return false;
+    }
+    let short = if target.len() > 4 {
+        &target[..target.len() - 1]
+    } else {
+        target.as_str()
+    };
+    for word in norm.split(|c: char| !c.is_alphanumeric()) {
+        if word.is_empty() {
+            continue;
+        }
+        let cw = canon_wake(word);
+        if cw == target {
+            return true;
+        }
+        if cw.starts_with(short) && cw.len().abs_diff(target.len()) <= 1 {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_wake(text: &str, wake: &str) -> String {
+    let target = canon_wake(wake);
+    let mut out: Vec<&str> = Vec::new();
+    let mut removed = false;
+    for w in text.split_whitespace() {
+        let clean: String = w.chars().filter(|c| c.is_alphanumeric()).collect();
+        if !removed && canon_wake(&clean) == target {
+            removed = true;
+            continue;
+        }
+        out.push(w);
+    }
+    out.join(" ")
+        .trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ';' | '!' | '¿' | '?' | '¡') || c.is_whitespace())
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_wake_word_variants() {
+        assert!(wake_match("jarvis", "jarvis"));
+        assert!(wake_match("oye yarvis abre chrome", "jarvis"));
+        assert!(wake_match("harvis que hora es", "jarvis"));
+        assert!(wake_match("jarbis", "jarvis"));
+        assert!(!wake_match("abre chrome", "jarvis"));
+        assert!(!wake_match("el servicio esta listo", "jarvis"));
+    }
+
+    #[test]
+    fn strips_wake_word_preserving_command() {
+        assert_eq!(strip_wake("Jarvis, abre Chrome", "jarvis"), "abre Chrome");
+        assert_eq!(strip_wake("Jarvis", "jarvis"), "");
+        assert_eq!(strip_wake("oye Jarvis dime la hora", "jarvis"), "oye dime la hora");
+    }
+
+    #[test]
+    fn recognizes_stop_phrases() {
+        assert!(is_stop_phrase("callate"));
+        assert!(is_stop_phrase("silencio"));
+        assert!(is_stop_phrase("deja de hablar"));
+        assert!(!is_stop_phrase("abre la calculadora"));
+    }
+}
