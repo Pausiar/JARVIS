@@ -91,6 +91,7 @@ pub struct JarvisApp {
     input: String,
     focus_input: bool,
     show_settings: bool,
+    settings_draft: Option<Config>,
     ptt: bool,
     smoothed_level: f32,
 
@@ -102,7 +103,9 @@ pub struct JarvisApp {
     disks_text: String,
     last_metrics: Instant,
 
-    _hotkey_manager: Option<GlobalHotKeyManager>,
+    hotkey_manager: Option<GlobalHotKeyManager>,
+    registered_hotkey: Option<HotKey>,
+    registered_hotkey_spec: Option<String>,
     visible: bool,
 }
 
@@ -111,10 +114,16 @@ impl JarvisApp {
         configure_style(&cc.egui_ctx);
 
         let hotkey_manager = GlobalHotKeyManager::new().ok();
+        let mut registered_hotkey = None;
+        let mut registered_hotkey_spec = None;
         if let Some(m) = &hotkey_manager {
             match parse_hotkey(&ch.cfg.hotkey) {
                 Some(hk) => match m.register(hk) {
-                    Ok(_) => tracing::info!("Atajo global registrado: {}", ch.cfg.hotkey),
+                    Ok(_) => {
+                        tracing::info!("Atajo global registrado: {}", ch.cfg.hotkey);
+                        registered_hotkey = Some(hk);
+                        registered_hotkey_spec = Some(ch.cfg.hotkey.trim().to_lowercase());
+                    }
                     Err(e) => tracing::warn!("No se pudo registrar el atajo global: {e}"),
                 },
                 None => tracing::warn!("Atajo no válido en config: '{}'", ch.cfg.hotkey),
@@ -156,6 +165,7 @@ impl JarvisApp {
             input: String::new(),
             focus_input: true,
             show_settings: false,
+            settings_draft: None,
             ptt: false,
             smoothed_level: 0.0,
             sys,
@@ -165,7 +175,9 @@ impl JarvisApp {
             mem_total_gb: 0.0,
             disks_text: String::new(),
             last_metrics: Instant::now() - Duration::from_secs(5),
-            _hotkey_manager: hotkey_manager,
+            hotkey_manager,
+            registered_hotkey,
+            registered_hotkey_spec,
             visible: true,
         }
     }
@@ -737,104 +749,511 @@ impl JarvisApp {
     }
 
     // ── Ventana de ajustes ──────────────────────────────────────
+    /// Borrador de ajustes a partir de la config activa y de los interruptores rápidos.
+    fn draft_from_current(&self) -> Config {
+        let mut draft = self.cfg.clone();
+        draft.tts_enabled = self.tts_enabled.load(Ordering::Relaxed);
+        draft.wake_word_enabled = self.wake_enabled.load(Ordering::Relaxed);
+        draft
+    }
+
+    /// Registra en caliente el atajo global nuevo (y libera el anterior).
+    fn apply_hotkey(&mut self, spec: &str) {
+        let spec_norm = spec.trim().to_lowercase();
+        if self.registered_hotkey_spec.as_deref() == Some(spec_norm.as_str()) {
+            return;
+        }
+        let Some(manager) = &self.hotkey_manager else {
+            return;
+        };
+        if let Some(old) = self.registered_hotkey.take() {
+            let _ = manager.unregister(old);
+        }
+        self.registered_hotkey_spec = None;
+        match parse_hotkey(&spec_norm) {
+            Some(hk) => match manager.register(hk) {
+                Ok(()) => {
+                    tracing::info!("Atajo global registrado: {spec_norm}");
+                    self.registered_hotkey = Some(hk);
+                    self.registered_hotkey_spec = Some(spec_norm);
+                }
+                Err(e) => {
+                    tracing::warn!("No se pudo registrar el atajo global '{spec_norm}': {e}");
+                    self.toast(format!("No se pudo registrar el atajo «{spec_norm}»: {e}"), true);
+                }
+            },
+            None => tracing::warn!("Atajo no válido: '{spec_norm}'"),
+        }
+    }
+
+    /// Valida, aplica en la interfaz y manda la configuración al backend.
+    fn save_settings(&mut self, ctx: &egui::Context, mut draft: Config) {
+        draft.normalize_fields();
+        if parse_hotkey(&draft.hotkey).is_none() {
+            self.toast("Atajo global no válido. Ejemplo: ctrl+shift+j", true);
+            self.show_settings = true;
+            self.settings_draft = Some(draft);
+            return;
+        }
+
+        let old = self.cfg.clone();
+        let cfg = draft;
+        self.cfg = cfg.clone();
+        self.tts_enabled.store(cfg.tts_enabled, Ordering::Relaxed);
+        self.wake_enabled
+            .store(cfg.wake_word_enabled, Ordering::Relaxed);
+        self.apply_hotkey(&cfg.hotkey);
+        if cfg.always_on_top != old.always_on_top {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if cfg.always_on_top {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            }));
+        }
+        let _ = self.cmd_tx.send(Command::ApplyConfig(Box::new(cfg)));
+        self.show_settings = false;
+        self.settings_draft = None;
+        self.focus_input = true;
+        self.toast("Configuración guardada y aplicada.", false);
+    }
+
     fn ui_settings(&mut self, ctx: &egui::Context) {
-        let cfg = self.cfg.clone();
-        let paths = self.paths.clone();
+        if !self.show_settings {
+            return;
+        }
+        let mut open = true;
+        let mut draft = self
+            .settings_draft
+            .take()
+            .unwrap_or_else(|| self.draft_from_current());
         let providers = self.providers.clone();
-        let wake_on = self.wake_enabled.load(Ordering::Relaxed);
-        let mut open = self.show_settings;
-        let mut recheck = false;
-        let mut toggle_wake = false;
+        let paths = self.paths.clone();
+        let mut action = 0u8; // 1 = guardar, 2 = comprobar proveedores, 3 = cancelar
+        let mut hotkey_invalid = false;
         let mut open_file: Option<String> = None;
 
         egui::Window::new("Ajustes de J.A.R.V.I.S.")
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
-            .default_width(560.0)
+            .resizable(true)
+            .default_width(730.0)
+            .default_height(640.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(RichText::new("INTELIGENCIA").size(11.0).strong().color(ACCENT));
-                ui.label(format!(
-                    "Modo: {} · Proveedor cloud: {}",
-                    cfg.brain_mode, cfg.cloud_provider
-                ));
-                if providers.is_empty() {
-                    ui.label(RichText::new("Comprobando proveedores…").color(MUTED));
-                } else {
-                    for p in &providers {
+                ScrollArea::vertical()
+                    .max_height(540.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // ── GENERAL ──
+                        ui.label(RichText::new("GENERAL").size(11.0).strong().color(ACCENT));
+                        egui::Grid::new("cfg_general")
+                            .num_columns(2)
+                            .spacing([14.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label("Tu nombre");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut draft.user_name)
+                                        .desired_width(320.0)
+                                        .hint_text("Señor"),
+                                );
+                                ui.end_row();
+
+                                ui.label("Idioma");
+                                egui::ComboBox::from_id_salt("cfg_language")
+                                    .selected_text(language_label(&draft.language))
+                                    .show_ui(ui, |ui| {
+                                        for code in ["es", "en", "ca", "fr", "de", "pt", "it"] {
+                                            ui.selectable_value(
+                                                &mut draft.language,
+                                                code.to_string(),
+                                                language_label(code),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label("Atajo global");
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.hotkey)
+                                            .desired_width(220.0)
+                                            .hint_text("ctrl+shift+j"),
+                                    );
+                                    hotkey_invalid = parse_hotkey(&draft.hotkey).is_none();
+                                    if hotkey_invalid {
+                                        ui.label(
+                                            RichText::new(
+                                                "No válido. Ejemplos: ctrl+shift+j, alt+f5, ctrl+alt+h",
+                                            )
+                                            .size(11.0)
+                                            .color(WARN),
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label("Ventana");
+                                ui.checkbox(&mut draft.always_on_top, "Siempre encima");
+                                ui.end_row();
+                            });
+
+                        ui.add_space(6.0);
+                        ui.separator();
+
+                        // ── INTELIGENCIA ──
+                        ui.label(RichText::new("INTELIGENCIA").size(11.0).strong().color(ACCENT));
+                        egui::Grid::new("cfg_ai")
+                            .num_columns(2)
+                            .spacing([14.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label("Modo");
+                                egui::ComboBox::from_id_salt("cfg_brain_mode")
+                                    .selected_text(brain_mode_label(&draft.brain_mode))
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.brain_mode,
+                                            "auto".to_string(),
+                                            "Automático (nube y, si falla, Ollama)",
+                                        );
+                                        ui.selectable_value(
+                                            &mut draft.brain_mode,
+                                            "cloud".to_string(),
+                                            "Solo nube",
+                                        );
+                                        ui.selectable_value(
+                                            &mut draft.brain_mode,
+                                            "local".to_string(),
+                                            "Solo Ollama local",
+                                        );
+                                    });
+                                ui.end_row();
+
+                                ui.label("Proveedor preferido");
+                                egui::ComboBox::from_id_salt("cfg_cloud_provider")
+                                    .selected_text(provider_label(&draft.cloud_provider))
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.cloud_provider,
+                                            "github".to_string(),
+                                            "GitHub Models",
+                                        );
+                                        ui.selectable_value(
+                                            &mut draft.cloud_provider,
+                                            "gemini".to_string(),
+                                            "Google Gemini",
+                                        );
+                                        ui.selectable_value(
+                                            &mut draft.cloud_provider,
+                                            "nvidia".to_string(),
+                                            "NVIDIA NIM",
+                                        );
+                                    });
+                                ui.end_row();
+
+                                ui.label("Creatividad");
+                                ui.add(
+                                    egui::Slider::new(&mut draft.temperature, 0.0..=1.5)
+                                        .fixed_decimals(2),
+                                );
+                                ui.end_row();
+
+                                ui.label("Tiempo máximo de respuesta");
+                                ui.add(
+                                    egui::DragValue::new(&mut draft.llm_timeout_secs)
+                                        .range(10..=600)
+                                        .suffix(" s"),
+                                );
+                                ui.end_row();
+
+                                ui.label("Pasos máximos del agente");
+                                ui.add(
+                                    egui::DragValue::new(&mut draft.max_agent_steps).range(1..=30),
+                                );
+                                ui.end_row();
+
+                                ui.label("PowerShell");
+                                ui.checkbox(
+                                    &mut draft.confirm_dangerous,
+                                    "Pedir confirmación antes de ejecutar",
+                                );
+                                ui.end_row();
+                            });
+
+                        ui.add_space(4.0);
+                        egui::CollapsingHeader::new("NVIDIA NIM (build.nvidia.com)")
+                            .default_open(draft.cloud_provider == "nvidia")
+                            .show(ui, |ui| {
+                                egui::Grid::new("cfg_nvidia")
+                                    .num_columns(2)
+                                    .spacing([14.0, 8.0])
+                                    .show(ui, |ui| {
+                                        ui.label("Clave API");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut draft.nvidia_api_key)
+                                                .password(true)
+                                                .desired_width(360.0)
+                                                .hint_text("nvapi-…"),
+                                        );
+                                        ui.end_row();
+                                        ui.label("Modelo");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut draft.nvidia_model)
+                                                .desired_width(360.0)
+                                                .hint_text("nvidia/nemotron-3.5-bolt-e4b"),
+                                        );
+                                        ui.end_row();
+                                    });
+                            });
+                        egui::CollapsingHeader::new("GitHub Models")
+                            .default_open(draft.cloud_provider == "github")
+                            .show(ui, |ui| {
+                                egui::Grid::new("cfg_github")
+                                    .num_columns(2)
+                                    .spacing([14.0, 8.0])
+                                    .show(ui, |ui| {
+                                        ui.label("Token");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut draft.github_token)
+                                                .password(true)
+                                                .desired_width(360.0)
+                                                .hint_text("github_pat_…"),
+                                        );
+                                        ui.end_row();
+                                        ui.label("Modelo");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut draft.github_model)
+                                                .desired_width(360.0)
+                                                .hint_text("gpt-4o-mini"),
+                                        );
+                                        ui.end_row();
+                                    });
+                            });
+                        egui::CollapsingHeader::new("Google Gemini")
+                            .default_open(draft.cloud_provider == "gemini")
+                            .show(ui, |ui| {
+                                egui::Grid::new("cfg_gemini")
+                                    .num_columns(2)
+                                    .spacing([14.0, 8.0])
+                                    .show(ui, |ui| {
+                                        ui.label("Clave API");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut draft.gemini_api_key)
+                                                .password(true)
+                                                .desired_width(360.0)
+                                                .hint_text("AIza…"),
+                                        );
+                                        ui.end_row();
+                                        ui.label("Modelo");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut draft.gemini_model)
+                                                .desired_width(360.0)
+                                                .hint_text("gemini-2.5-flash"),
+                                        );
+                                        ui.end_row();
+                                    });
+                            });
+                        egui::CollapsingHeader::new("Ollama local")
+                            .default_open(draft.brain_mode == "local")
+                            .show(ui, |ui| {
+                                egui::Grid::new("cfg_ollama")
+                                    .num_columns(2)
+                                    .spacing([14.0, 8.0])
+                                    .show(ui, |ui| {
+                                        ui.label("Servidor");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut draft.ollama_host)
+                                                .desired_width(360.0)
+                                                .hint_text("http://localhost:11434"),
+                                        );
+                                        ui.end_row();
+                                        ui.label("Modelo");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut draft.ollama_model)
+                                                .desired_width(360.0)
+                                                .hint_text("qwen2.5:7b"),
+                                        );
+                                        ui.end_row();
+                                    });
+                            });
+
+                        ui.add_space(4.0);
+                        if providers.is_empty() {
+                            ui.label(RichText::new("Comprobando proveedores…").size(12.0).color(MUTED));
+                        } else {
+                            for p in &providers {
+                                ui.horizontal(|ui| {
+                                    let (dot, _) =
+                                        ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                    ui.painter().circle_filled(
+                                        dot.center(),
+                                        4.0,
+                                        if p.available { GOOD } else { WARN },
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("{} — {}", p.label, p.detail))
+                                            .size(12.0)
+                                            .color(if p.available { TEXT } else { MUTED }),
+                                    );
+                                });
+                            }
+                        }
+                        if ui.button("Comprobar proveedores").clicked() {
+                            action = 2;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.separator();
+
+                        // ── VOZ ──
+                        ui.label(RichText::new("VOZ").size(11.0).strong().color(ACCENT));
+                        egui::Grid::new("cfg_voice")
+                            .num_columns(2)
+                            .spacing([14.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label("Palabra de activación");
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.wake_word)
+                                            .desired_width(220.0)
+                                            .hint_text("jarvis"),
+                                    );
+                                    ui.checkbox(
+                                        &mut draft.wake_word_enabled,
+                                        "Escucha continua con wake word",
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label("Micrófono");
+                                ui.checkbox(&mut draft.mic_enabled, "Usar micrófono");
+                                ui.end_row();
+
+                                ui.label("Sensibilidad de voz");
+                                ui.add(
+                                    egui::Slider::new(&mut draft.vad_threshold, 0.005..=0.15)
+                                        .logarithmic(true)
+                                        .fixed_decimals(3),
+                                );
+                                ui.end_row();
+
+                                ui.label("Modelo de voz (Whisper)");
+                                egui::ComboBox::from_id_salt("cfg_whisper_model")
+                                    .selected_text(whisper_model_label(&draft.whisper_model))
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.whisper_model,
+                                            "tiny".to_string(),
+                                            "tiny — rápido (~42 MB)",
+                                        );
+                                        ui.selectable_value(
+                                            &mut draft.whisper_model,
+                                            "base".to_string(),
+                                            "base — equilibrado (~290 MB)",
+                                        );
+                                        ui.selectable_value(
+                                            &mut draft.whisper_model,
+                                            "small".to_string(),
+                                            "small — preciso (~970 MB)",
+                                        );
+                                        ui.selectable_value(
+                                            &mut draft.whisper_model,
+                                            "tiny-fp32".to_string(),
+                                            "tiny-fp32 — sin cuantizar",
+                                        );
+                                    });
+                                ui.end_row();
+
+                                ui.label("Idioma para transcribir");
+                                egui::ComboBox::from_id_salt("cfg_whisper_language")
+                                    .selected_text(whisper_language_label(&draft.whisper_language))
+                                    .show_ui(ui, |ui| {
+                                        for code in ["es", "en", "ca", "fr", "de", "pt", "it", "auto"] {
+                                            ui.selectable_value(
+                                                &mut draft.whisper_language,
+                                                code.to_string(),
+                                                whisper_language_label(code),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label("Voz hablada (TTS)");
+                                ui.checkbox(&mut draft.tts_enabled, "Leer las respuestas en voz alta");
+                                ui.end_row();
+
+                                ui.label("Velocidad de voz");
+                                ui.add(
+                                    egui::Slider::new(&mut draft.tts_rate, 0.5..=1.5)
+                                        .fixed_decimals(2),
+                                );
+                                ui.end_row();
+
+                                ui.label("Voz preferida");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut draft.tts_voice)
+                                        .desired_width(360.0)
+                                        .hint_text("Nombre (p. ej. Pablo, Helena); vacío = voz del idioma"),
+                                );
+                                ui.end_row();
+                            });
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Se guarda en {}",
+                                paths.config_file.display()
+                            ))
+                            .size(11.0)
+                            .color(MUTED),
+                        );
                         ui.horizontal(|ui| {
-                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                            ui.painter().circle_filled(
-                                dot.center(),
-                                4.0,
-                                if p.available { GOOD } else { WARN },
-                            );
-                            ui.label(
-                                RichText::new(format!("{} — {}", p.label, p.detail))
-                                    .size(12.5)
-                                    .color(if p.available { TEXT } else { MUTED }),
-                            );
+                            if ui.small_button("Abrir config.json").clicked() {
+                                open_file = Some(paths.config_file.display().to_string());
+                            }
+                            if ui.small_button("Abrir carpeta de datos").clicked() {
+                                open_file = Some(paths.data.display().to_string());
+                            }
                         });
-                    }
-                }
-                if ui.button("Revisar proveedores").clicked() {
-                    recheck = true;
-                }
-                ui.add_space(6.0);
-                ui.separator();
+                    });
 
-                ui.label(RichText::new("VOZ").size(11.0).strong().color(ACCENT));
-                ui.label(format!(
-                    "Wake word: «{}» · Whisper: {} ({}) · TTS: {}",
-                    cfg.wake_word,
-                    cfg.whisper_model,
-                    cfg.whisper_language,
-                    if cfg.tts_enabled { "activado" } else { "desactivado" }
-                ));
-                let wake_label = if wake_on {
-                    "Desactivar wake word"
-                } else {
-                    "Activar wake word"
-                };
-                if ui.button(wake_label).clicked() {
-                    toggle_wake = true;
-                }
-                ui.add_space(6.0);
                 ui.separator();
-
-                ui.label(RichText::new("CONFIGURACIÓN").size(11.0).strong().color(ACCENT));
-                ui.label(format!("Atajo global: {}", cfg.hotkey));
-                ui.label(format!("Carpeta de datos: {}", paths.data.display()));
                 ui.horizontal(|ui| {
-                    if ui.button("Abrir config.json").clicked() {
-                        open_file = Some(paths.config_file.display().to_string());
+                    let can_save = !hotkey_invalid;
+                    let save_btn = egui::Button::new(
+                        RichText::new("Guardar y aplicar")
+                            .strong()
+                            .color(if can_save { ACCENT } else { MUTED }),
+                    );
+                    if ui.add_enabled(can_save, save_btn).clicked() {
+                        action = 1;
                     }
-                    if ui.button("Abrir carpeta de datos").clicked() {
-                        open_file = Some(paths.data.display().to_string());
+                    if ui.button("Cancelar").clicked() {
+                        action = 3;
                     }
+                    ui.label(
+                        RichText::new("Los cambios se aplican al guardar, sin reiniciar.")
+                            .size(11.5)
+                            .color(MUTED),
+                    );
                 });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Las claves API se leen de data/config.json (github_token, gemini_api_key, nvidia_api_key)\n\
-                         o de las variables de entorno GITHUB_TOKEN / GEMINI_API_KEY / NVIDIA_API_KEY.\n\
-                         Los cambios en config.json se aplican al reiniciar JARVIS.",
-                    )
-                    .size(11.5)
-                    .color(MUTED),
-                );
             });
 
-        self.show_settings = open;
-        if recheck {
-            let _ = self.cmd_tx.send(Command::RecheckProviders);
-            self.toast("Comprobando proveedores…", false);
-        }
-        if toggle_wake {
-            let on = !self.wake_enabled.load(Ordering::Relaxed);
-            self.wake_enabled.store(on, Ordering::Relaxed);
-            let _ = self.cmd_tx.send(Command::SetWake(on));
+        match action {
+            1 => self.save_settings(ctx, draft),
+            2 => {
+                self.toast("Comprobando proveedores…", false);
+                let _ = self.cmd_tx.send(Command::RecheckProviders);
+                self.show_settings = true;
+                self.settings_draft = Some(draft);
+            }
+            3 => {
+                self.show_settings = false;
+                self.settings_draft = None;
+            }
+            _ => {
+                self.show_settings = open;
+                self.settings_draft = if open { Some(draft) } else { None };
+            }
         }
         if let Some(path) = open_file {
             if let Err(e) = jarvis_core::tools::system::open_local_path(&path) {
@@ -915,6 +1334,51 @@ fn configure_style(ctx: &egui::Context) {
         style.spacing.button_padding = Vec2::new(10.0, 6.0);
         style.spacing.window_margin = Margin::same(14);
     });
+}
+
+fn language_label(code: &str) -> &str {
+    match code {
+        "es" => "Español (es)",
+        "en" => "English (en)",
+        "ca" => "Català (ca)",
+        "fr" => "Français (fr)",
+        "de" => "Deutsch (de)",
+        "pt" => "Português (pt)",
+        "it" => "Italiano (it)",
+        other => other,
+    }
+}
+
+fn brain_mode_label(mode: &str) -> &'static str {
+    match mode {
+        "local" => "Solo Ollama local",
+        "cloud" => "Solo nube",
+        _ => "Automático (nube y Ollama)",
+    }
+}
+
+fn provider_label(provider: &str) -> &'static str {
+    match provider {
+        "gemini" => "Google Gemini",
+        "nvidia" => "NVIDIA NIM",
+        _ => "GitHub Models",
+    }
+}
+
+fn whisper_model_label(model: &str) -> &'static str {
+    match model {
+        "base" => "base — equilibrado (~290 MB)",
+        "small" => "small — preciso (~970 MB)",
+        "tiny-fp32" | "tiny-safetensors" => "tiny-fp32 — sin cuantizar",
+        _ => "tiny — rápido (~42 MB)",
+    }
+}
+
+fn whisper_language_label(code: &str) -> &str {
+    match code {
+        "auto" => "Automático",
+        other => language_label(other),
+    }
 }
 
 fn ai_mode_label(cfg: &Config) -> String {

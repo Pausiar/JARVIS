@@ -71,7 +71,7 @@ La web de documentación está en `docs/` y se publica con GitHub Pages desde la
 
 ### Primer arranque
 
-Se crea `config.json` con valores por defecto (en `data\` durante el desarrollo; en `%LOCALAPPDATA%\JARVIS\data\` con el instalador). Para usar IA en la nube, edita ese archivo:
+Se crea `config.json` con valores por defecto (en `data\` durante el desarrollo; en `%LOCALAPPDATA%\JARVIS\data\` con el instalador). Todo se puede configurar desde el botón **Ajustes** de la HUD (se guarda y se aplica al momento, sin reiniciar). Si prefieres editarlo a mano, para usar IA en la nube el archivo se ve así:
 
 ```json
 {
@@ -159,9 +159,9 @@ Con el instalador, usa `%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe` en lugar de `
 | `tts_voice` | `""` | Parte del nombre de la voz preferida (vacío = voz del idioma). |
 | `confirm_dangerous` | `true` | Pedir confirmación antes de PowerShell. |
 | `always_on_top` | `false` | Ventana siempre encima. |
-| `hotkey` | `"ctrl+shift+j"` | Atajo global para mostrar/ocultar. |
+| `hotkey` | `"ctrl+shift+j"` | Atajo global para mostrar/ocultar (ejemplos: `ctrl+shift+j`, `alt+f5`). |
 
-Los cambios en `config.json` se aplican al reiniciar. Los modelos descargados, la memoria (`memory.db`), las capturas y los logs viven en `data/` durante el desarrollo (ignorado por git) y en `%LOCALAPPDATA%\JARVIS\data\` con el instalador.
+Lo normal es usar la ventana **Ajustes** de la HUD: guarda en `config.json` y aplica los cambios al momento (agente, claves, voz, wake word, micrófono, Whisper, TTS, atajo global y modo de ventana) sin reiniciar. Si editas `config.json` a mano, los cambios se aplican al reiniciar. Los modelos descargados, la memoria (`memory.db`), las capturas y los logs viven en `data/` durante el desarrollo (ignorado por git) y en `%LOCALAPPDATA%\JARVIS\data\` con el instalador.
 
 ---
 

@@ -8,11 +8,11 @@ use jarvis_core::fastpath;
 use jarvis_core::llm::Router;
 use jarvis_core::memory::Memory;
 use jarvis_core::text::{normalize, truncate_chars, SentenceSplitter};
-use jarvis_core::tools::{build_registry, ToolRegistry};
+use jarvis_core::tools::build_registry;
 use jarvis_voice::{spawn_capture, spawn_tts, Segmenter, TtsHandle, VadConfig, VadEvent, WhisperEngine};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -28,8 +28,9 @@ pub enum Command {
     /// Push-to-talk: true = grabar una frase, false = cancelar.
     SetPtt(bool),
     SetTts(bool),
-    SetWake(bool),
     RecheckProviders,
+    /// Guarda y aplica una configuración nueva desde los ajustes de la HUD.
+    ApplyConfig(Box<Config>),
     Shutdown,
 }
 
@@ -44,16 +45,24 @@ pub struct BackendChannels {
     pub paths: Paths,
 }
 
+/// Ajustes de voz que el hilo de voz relee en caliente.
+#[derive(Clone)]
+struct VoiceSettings {
+    wake_word: String,
+    vad_threshold: f32,
+    whisper_model: String,
+    whisper_language: String,
+}
+
 struct Core {
-    cfg: Arc<Config>,
+    cfg: RwLock<Arc<Config>>,
+    agent: RwLock<Arc<Agent>>,
     paths: Paths,
     events: Events,
     memory: Arc<Memory>,
-    router: Arc<Router>,
-    tools: Arc<ToolRegistry>,
-    agent: Arc<Agent>,
     confirm: Arc<ConfirmBroker>,
     state: Arc<AtomicU8>,
+    level: Arc<AtomicU32>,
     tts_enabled: Arc<AtomicBool>,
     wake_enabled: Arc<AtomicBool>,
     tts: Option<TtsHandle>,
@@ -62,9 +71,22 @@ struct Core {
     current: Mutex<Option<(u64, Arc<AtomicBool>)>>,
     next_task: AtomicU64,
     cmd_tx: UnboundedSender<Command>,
+    voice: Arc<RwLock<VoiceSettings>>,
+    /// Se conserva para que el canal de audio no se cierre cuando se para el micrófono.
+    audio_tx: std::sync::mpsc::Sender<Vec<f32>>,
+    mic_stop: Mutex<Option<Arc<AtomicBool>>>,
+    mic_available: Arc<AtomicBool>,
 }
 
 impl Core {
+    fn config(&self) -> Arc<Config> {
+        self.cfg.read().unwrap().clone()
+    }
+
+    fn agent(&self) -> Arc<Agent> {
+        self.agent.read().unwrap().clone()
+    }
+
     fn state_now(&self) -> AssistantState {
         AssistantState::from_code(self.state.load(Ordering::SeqCst))
     }
@@ -157,12 +179,12 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                         Arc::new(Memory::open_in_memory().expect("memoria en RAM"))
                     }
                 };
+                let confirm = Arc::new(ConfirmBroker::new());
                 let router = Arc::new(Router::from_config(&cfg));
                 let tools = Arc::new(build_registry(&cfg, &paths, memory.clone()));
-                let confirm = Arc::new(ConfirmBroker::new());
                 let agent = Arc::new(Agent::new(
-                    router.clone(),
-                    tools.clone(),
+                    router,
+                    tools,
                     memory.clone(),
                     (*cfg).clone(),
                     confirm.clone(),
@@ -170,7 +192,7 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
 
                 let busy = Arc::new(AtomicBool::new(false));
 
-                // TTS (se crea siempre para poder activarlo/desactivarlo en caliente)
+                // TTS (se crea siempre para poder activarlo/desactivarlo y reconfigurarlo en caliente)
                 let tts = {
                     let ev = events.clone();
                     let st = state_for_thread.clone();
@@ -193,16 +215,24 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                     )
                 };
 
+                let voice = Arc::new(RwLock::new(VoiceSettings {
+                    wake_word: cfg.wake_word.clone(),
+                    vad_threshold: cfg.vad_threshold,
+                    whisper_model: cfg.whisper_model.clone(),
+                    whisper_language: cfg.whisper_language.clone(),
+                }));
+                let (audio_tx, audio_rx) = std::sync::mpsc::channel::<Vec<f32>>();
+                let mic_available = Arc::new(AtomicBool::new(false));
+
                 let core = Arc::new(Core {
-                    cfg: cfg.clone(),
+                    cfg: RwLock::new(cfg.clone()),
+                    agent: RwLock::new(agent),
                     paths: paths.clone(),
                     events: events.clone(),
                     memory,
-                    router: router.clone(),
-                    tools,
-                    agent,
                     confirm,
                     state: state_for_thread.clone(),
+                    level: level_for_thread,
                     tts_enabled: tts_enabled_for_thread,
                     wake_enabled: wake_enabled_for_thread,
                     tts,
@@ -211,6 +241,10 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                     current: Mutex::new(None),
                     next_task: AtomicU64::new(0),
                     cmd_tx: cmd_tx_backend,
+                    voice,
+                    audio_tx,
+                    mic_stop: Mutex::new(None),
+                    mic_available,
                 });
 
                 // Reenviar eventos a la interfaz y alimentar al TTS con el streaming.
@@ -222,34 +256,18 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                 ));
 
                 // Comprobar proveedores de IA en segundo plano.
-                {
-                    let r = core.router.clone();
-                    let e = events.clone();
-                    tokio::spawn(async move {
-                        let status = r.health().await;
-                        e.emit(AppEvent::Providers(status));
-                    });
-                }
+                recheck_providers(&core);
 
-                // Micrófono + hilo de voz.
-                let mic_available = Arc::new(AtomicBool::new(false));
+                // Hilo de voz (siempre activo; carga Whisper cuando se le pide o llega audio).
+                let preload_whisper = cfg.mic_enabled;
+                spawn_voice_worker(core.clone(), audio_rx, preload_whisper);
+
+                // Micrófono.
                 if cfg.mic_enabled {
-                    let (audio_tx, audio_rx) = std::sync::mpsc::channel::<Vec<f32>>();
-                    let err_events = events.clone();
-                    let mic_flag = mic_available.clone();
-                    spawn_capture(
-                        audio_tx,
-                        level_for_thread,
-                        Arc::new(move |msg| {
-                            mic_flag.store(false, Ordering::SeqCst);
-                            err_events.emit(AppEvent::Notice(format!("Micrófono: {msg}")));
-                        }),
-                    );
-                    mic_available.store(true, Ordering::SeqCst);
-                    spawn_voice_worker(core.clone(), audio_rx);
+                    start_mic(&core, false);
                 } else {
                     events.emit(AppEvent::Notice(
-                        "Micrófono desactivado en la configuración.".into(),
+                        "Micrófono desactivado en los ajustes.".into(),
                     ));
                 }
 
@@ -268,21 +286,15 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                                     t.stop();
                                 }
                             }
-                        }
-                        Command::SetWake(on) => {
-                            core.wake_enabled.store(on, Ordering::SeqCst);
-                            events.emit(AppEvent::Notice(
-                                if on {
-                                    "Wake word activada. Diga su nombre para hablar."
-                                } else {
-                                    "Wake word desactivada."
-                                }
-                                .into(),
-                            ));
+                            set_saved_flag(&core, |c| c.tts_enabled = on);
                         }
                         Command::SetPtt(on) => {
                             if on {
-                                if !mic_available.load(Ordering::SeqCst) {
+                                if !core.config().mic_enabled {
+                                    events.emit(AppEvent::Notice(
+                                        "Micrófono desactivado en los ajustes.".into(),
+                                    ));
+                                } else if !core.mic_available.load(Ordering::SeqCst) {
                                     events.emit(AppEvent::Notice(
                                         "Micrófono no disponible. Revise la configuración de audio."
                                             .into(),
@@ -299,14 +311,8 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                                 }
                             }
                         }
-                        Command::RecheckProviders => {
-                            let r = core.router.clone();
-                            let e = events.clone();
-                            tokio::spawn(async move {
-                                let status = r.health().await;
-                                e.emit(AppEvent::Providers(status));
-                            });
-                        }
+                        Command::RecheckProviders => recheck_providers(&core),
+                        Command::ApplyConfig(new_cfg) => apply_config(&core, *new_cfg),
                         Command::Shutdown => break,
                     }
                 }
@@ -326,6 +332,128 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
         wake_enabled,
         cfg,
         paths,
+    }
+}
+
+/// Guarda en `config.json` un cambio rápido (Voz ON/OFF, wake word) hecho con los botones.
+fn set_saved_flag(core: &Core, mutate: impl FnOnce(&mut Config)) {
+    let mut cfg = (*core.config()).clone();
+    mutate(&mut cfg);
+    cfg.normalize_fields();
+    if let Err(e) = cfg.save(&core.paths.config_file) {
+        tracing::warn!("No se pudo guardar config.json: {e}");
+        core.events.emit(AppEvent::Error(format!(
+            "No se pudo guardar la configuración: {e}"
+        )));
+        return;
+    }
+    *core.cfg.write().unwrap() = Arc::new(cfg);
+}
+
+/// Aplica en caliente una configuración nueva: la guarda, reconstruye el agente
+/// y actualiza TTS, voz y micrófono sin reiniciar la app.
+fn apply_config(core: &Arc<Core>, mut new_cfg: Config) {
+    let old = core.config();
+    new_cfg.normalize_fields();
+
+    if let Err(e) = new_cfg.save(&core.paths.config_file) {
+        core.events.emit(AppEvent::Error(format!(
+            "No se pudo guardar config.json: {e}"
+        )));
+        return;
+    }
+
+    let router = Arc::new(Router::from_config(&new_cfg));
+    let tools = Arc::new(build_registry(&new_cfg, &core.paths, core.memory.clone()));
+    let agent = Arc::new(Agent::new(
+        router,
+        tools,
+        core.memory.clone(),
+        new_cfg.clone(),
+        core.confirm.clone(),
+    ));
+    *core.agent.write().unwrap() = agent;
+    *core.cfg.write().unwrap() = Arc::new(new_cfg.clone());
+
+    // Voz y TTS.
+    core.tts_enabled.store(new_cfg.tts_enabled, Ordering::SeqCst);
+    core.wake_enabled
+        .store(new_cfg.wake_word_enabled, Ordering::SeqCst);
+    if !new_cfg.tts_enabled {
+        if let Some(t) = &core.tts {
+            t.stop();
+        }
+    }
+    if let Some(t) = &core.tts {
+        t.update(
+            new_cfg.tts_rate,
+            new_cfg.tts_voice.clone(),
+            new_cfg.language.clone(),
+        );
+    }
+    if let Ok(mut v) = core.voice.write() {
+        *v = VoiceSettings {
+            wake_word: new_cfg.wake_word.clone(),
+            vad_threshold: new_cfg.vad_threshold,
+            whisper_model: new_cfg.whisper_model.clone(),
+            whisper_language: new_cfg.whisper_language.clone(),
+        };
+    }
+
+    // Micrófono: arrancar o parar según `mic_enabled`.
+    if new_cfg.mic_enabled != old.mic_enabled {
+        if new_cfg.mic_enabled {
+            start_mic(core, true);
+        } else {
+            stop_mic(core);
+        }
+    }
+
+    tracing::info!("Configuración actualizada desde la interfaz");
+    core.events
+        .emit(AppEvent::Notice("Configuración guardada y aplicada.".into()));
+    recheck_providers(core);
+}
+
+fn recheck_providers(core: &Arc<Core>) {
+    let router = core.agent().router.clone();
+    let events = core.events.clone();
+    tokio::spawn(async move {
+        let status = router.health().await;
+        events.emit(AppEvent::Providers(status));
+    });
+}
+
+fn start_mic(core: &Arc<Core>, announce: bool) {
+    if core.mic_stop.lock().unwrap().is_some() {
+        return;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    *core.mic_stop.lock().unwrap() = Some(stop.clone());
+
+    let events = core.events.clone();
+    let mic_flag = core.mic_available.clone();
+    spawn_capture(
+        core.audio_tx.clone(),
+        core.level.clone(),
+        Arc::new(move |msg| {
+            mic_flag.store(false, Ordering::SeqCst);
+            events.emit(AppEvent::Notice(format!("Micrófono: {msg}")));
+        }),
+        stop,
+    );
+    core.mic_available.store(true, Ordering::SeqCst);
+    if announce {
+        core.events.emit(AppEvent::Notice("Micrófono activado.".into()));
+    }
+}
+
+fn stop_mic(core: &Arc<Core>) {
+    if let Some(stop) = core.mic_stop.lock().unwrap().take() {
+        stop.store(true, Ordering::SeqCst);
+        core.mic_available.store(false, Ordering::SeqCst);
+        core.events
+            .emit(AppEvent::Notice("Micrófono desactivado.".into()));
     }
 }
 
@@ -399,12 +527,13 @@ fn handle_input(core: &Arc<Core>, text: String, from_voice: bool) {
     core.busy.store(true, Ordering::SeqCst);
 
     let core = core.clone();
+    let agent = core.agent();
     tokio::spawn(async move {
         // 1) Atajos locales instantáneos (sin LLM).
-        let c2 = core.clone();
+        let a2 = agent.clone();
         let t2 = text.clone();
         let fast = tokio::task::spawn_blocking(move || {
-            fastpath::try_handle(&t2, &c2.tools, &c2.memory, c2.cfg.as_ref())
+            fastpath::try_handle(&t2, &a2.tools, &a2.memory, &a2.config)
         })
         .await
         .unwrap_or(None);
@@ -420,7 +549,7 @@ fn handle_input(core: &Arc<Core>, text: String, from_voice: bool) {
                 });
             }
         } else if !cancel.load(Ordering::Relaxed) {
-            core.agent.run(&text, &core.events, &cancel).await;
+            agent.run(&text, &core.events, &cancel).await;
         }
         core.finish_task(task_id);
     });
@@ -477,8 +606,43 @@ async fn forward_events(
     }
 }
 
-fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f32>>) {
-    let cfg = core.cfg.clone();
+fn new_voice_engine(
+    models_root: &std::path::Path,
+    settings: &VoiceSettings,
+    events: &Events,
+) -> WhisperEngine {
+    let progress_events = events.clone();
+    WhisperEngine::new(
+        models_root.to_path_buf(),
+        settings.whisper_model.clone(),
+        settings.whisper_language.clone(),
+        move |msg| progress_events.status(msg),
+    )
+}
+
+fn load_voice_engine(
+    models_root: &std::path::Path,
+    settings: &VoiceSettings,
+    events: &Events,
+) -> Option<WhisperEngine> {
+    let mut engine = new_voice_engine(models_root, settings, events);
+    match engine.ensure_loaded() {
+        Ok(()) => {
+            events.status("Voz lista (Whisper local).");
+            Some(engine)
+        }
+        Err(e) => {
+            tracing::error!("Whisper no disponible: {e:#}");
+            events.emit(AppEvent::Error(format!(
+                "No se pudo cargar el modelo de voz: {}",
+                truncate_chars(&e.to_string(), 200)
+            )));
+            None
+        }
+    }
+}
+
+fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f32>>, preload: bool) {
     let events = core.events.clone();
     let state = core.state.clone();
     let busy = core.busy.clone();
@@ -486,41 +650,68 @@ fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f
     let ptt = core.ptt.clone();
     let cmd_tx = core.cmd_tx.clone();
     let models_root = core.paths.models.clone();
+    let voice_cfg = core.voice.clone();
 
     std::thread::Builder::new()
         .name("jarvis-voz".into())
         .spawn(move || {
-            let progress_events = events.clone();
-            let mut engine = WhisperEngine::new(
-                models_root,
-                cfg.whisper_model.clone(),
-                cfg.whisper_language.clone(),
-                move |msg| progress_events.status(msg),
-            );
-            match engine.ensure_loaded() {
-                Ok(()) => events.status("Voz lista (Whisper local)."),
-                Err(e) => {
-                    tracing::error!("Whisper no disponible: {e:#}");
-                    events.emit(AppEvent::Error(format!(
-                        "No se pudo cargar el modelo de voz: {}",
-                        truncate_chars(&e.to_string(), 200)
-                    )));
-                }
-            }
+            let mut applied = voice_cfg.read().unwrap().clone();
+            let mut wake = normalize(&applied.wake_word);
             let mut segmenter = Segmenter::new(VadConfig {
-                min_threshold: cfg.vad_threshold,
+                min_threshold: applied.vad_threshold,
                 ..VadConfig::default()
             });
-            let wake = normalize(&cfg.wake_word);
+            let mut engine: Option<WhisperEngine> = if preload {
+                load_voice_engine(&models_root, &applied, &events)
+            } else {
+                None
+            };
+            let mut engine_failed = preload && engine.is_none();
             let mut awaiting_until: Option<Instant> = None;
 
             loop {
+                // Releer ajustes de voz por si cambiaron desde la ventana de Ajustes.
+                let current = voice_cfg.read().unwrap().clone();
+                let wake_changed = current.wake_word != applied.wake_word;
+                let vad_changed = (current.vad_threshold - applied.vad_threshold).abs() > 1e-6;
+                let whisper_changed = current.whisper_model != applied.whisper_model
+                    || current.whisper_language != applied.whisper_language;
+                if wake_changed {
+                    wake = normalize(&current.wake_word);
+                    awaiting_until = None;
+                }
+                if vad_changed {
+                    segmenter = Segmenter::new(VadConfig {
+                        min_threshold: current.vad_threshold,
+                        ..VadConfig::default()
+                    });
+                }
+                if whisper_changed {
+                    engine_failed = false;
+                    if engine.is_some() {
+                        events.status("Cargando modelo de voz…");
+                        if let Some(loaded) = load_voice_engine(&models_root, &current, &events) {
+                            engine = Some(loaded);
+                        }
+                    }
+                }
+                applied = current;
+
                 match audio_rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(samples) => {
+                        if engine.is_none() && !engine_failed {
+                            engine = load_voice_engine(&models_root, &applied, &events);
+                            if engine.is_none() {
+                                engine_failed = true;
+                            }
+                        }
+                        let Some(eng) = engine.as_mut() else {
+                            continue;
+                        };
                         for ev in segmenter.feed(&samples) {
                             let VadEvent::Segment(audio) = ev else { continue };
                             let is_ptt = ptt.swap(false, Ordering::SeqCst);
-                            let text = match engine.transcribe(&audio) {
+                            let text = match eng.transcribe(&audio) {
                                 Ok(t) => t,
                                 Err(e) => {
                                     tracing::warn!("Whisper falló: {e:#}");
@@ -533,7 +724,10 @@ fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f
                             };
                             let text = text.trim().to_string();
                             if text.is_empty() {
-                                if is_ptt && state.load(Ordering::SeqCst) == AssistantState::Recording.code() {
+                                if is_ptt
+                                    && state.load(Ordering::SeqCst)
+                                        == AssistantState::Recording.code()
+                                {
                                     state.store(AssistantState::Idle.code(), Ordering::SeqCst);
                                     events.emit(AppEvent::State(AssistantState::Idle));
                                     events.status("No le he oído nada.");

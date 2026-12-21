@@ -38,7 +38,7 @@
       <a class="btn primary" href="https://github.com/Pausiar/JARVIS/releases/latest">Descargar para Windows</a>
       <a class="btn" href="https://github.com/Pausiar/JARVIS">Código en GitHub</a>
     </div>
-    <p class="meta">v1.0.0 · Windows 10/11 · Rust · Licencia MIT</p>
+    <p class="meta">v1.1.0 · Windows 10/11 · Rust · Licencia MIT</p>
   </section>
 
   <section class="wrap features" aria-label="Características">
@@ -71,7 +71,7 @@
   <section class="wrap" id="instalacion">
     <h2>Instalación</h2>
     <ol class="steps">
-      <li>Descarga <code>JARVIS-Setup-1.0.0.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
+      <li>Descarga <code>JARVIS-Setup-1.1.0.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
       <li>El asistente instala J.A.R.V.I.S. para tu usuario en <code>%LOCALAPPDATA%\Programs\JARVIS</code>, sin pedir administrador.</li>
       <li>Crea el acceso directo <strong>JARVIS</strong> en el escritorio y en el menú Inicio.</li>
       <li>Abre JARVIS desde el acceso directo.</li>
@@ -92,7 +92,7 @@
 
   <section class="wrap" id="ia">
     <h2>Modelo de IA</h2>
-    <p>Edita <code>config.json</code> (app instalada: <code>%LOCALAPPDATA%\JARVIS\data\config.json</code>; desarrollo: <code>data\config.json</code>). Los cambios se aplican al reiniciar.</p>
+    <p>Abre <strong>Ajustes</strong> en la HUD y rellena las claves (proveedor preferido, modelos y claves API). Al pulsar <strong>Guardar y aplicar</strong> se escribe <code>config.json</code> y se aplica al momento, sin reiniciar. También puedes editar el archivo a mano (app instalada: <code>%LOCALAPPDATA%\JARVIS\data\config.json</code>; desarrollo: <code>data\config.json</code>); en ese caso los cambios se aplican al reiniciar.</p>
     <pre><code>{
   "cloud_provider": "nvidia",
   "nvidia_api_key": "nvapi-...",
@@ -155,6 +155,7 @@
       <li><strong>Push-to-talk:</strong> botón <strong>Hablar</strong> (graba una frase y la envía).</li>
       <li><strong>Interrumpir:</strong> botón <strong>Detener</strong>, o di «Jarvis», «silencio» o «cállate» mientras habla.</li>
       <li><strong>Voz ON/OFF:</strong> activa o silencia las respuestas habladas.</li>
+      <li><strong>Ajustes:</strong> botón <strong>Ajustes</strong> en la barra superior. Configura nombre, idioma, atajo global, modo de IA, proveedor y claves API, Ollama, wake word, micrófono, sensibilidad, Whisper, TTS, voz y ventana. Se guarda y se aplica al momento.</li>
       <li><strong>Atajo global:</strong> <code>Ctrl+Shift+J</code> muestra u oculta la ventana (configurable en <code>hotkey</code>).</li>
       <li><strong>Confirmaciones:</strong> <code>run_powershell</code> muestra <strong>Permitir / Denegar</strong> antes de ejecutar.</li>
     </ul>
@@ -193,6 +194,7 @@ jarvis --help                # ayuda</code></pre>
 
   <section class="wrap" id="configuracion">
     <h2>Configuración (<code>config.json</code>)</h2>
+    <p>Todo se configura desde la ventana <strong>Ajustes</strong> de la HUD y se aplica al momento. Estas son las claves que guarda:</p>
     <div class="table-wrap">
       <table>
         <thead>
@@ -251,7 +253,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1<
           <tr><th>Problema</th><th>Solución</th></tr>
         </thead>
         <tbody>
-          <tr><td>«No he podido contactar con el modelo»</td><td>Sin clave en la nube y Ollama apagado. Revisa las claves en <code>config.json</code> o arranca Ollama (<code>ollama serve</code> y <code>ollama pull &lt;modelo&gt;</code>).</td></tr>
+          <tr><td>«No he podido contactar con el modelo»</td><td>Sin clave en la nube y Ollama apagado. Revisa las claves en <strong>Ajustes</strong> (o en <code>config.json</code>) o arranca Ollama (<code>ollama serve</code> y <code>ollama pull &lt;modelo&gt;</code>).</td></tr>
           <tr><td>NVIDIA NIM devuelve 401/403</td><td>Revisa que <code>nvidia_api_key</code> empiece por <code>nvapi-</code> y que el modelo exista en build.nvidia.com; cámbialo en <code>nvidia_model</code>.</td></tr>
           <tr><td>No me oye o se activa solo</td><td>Ajusta <code>vad_threshold</code> (súbelo con ruido, bájalo si hablas bajo) o usa el botón <strong>Hablar</strong>.</td></tr>
           <tr><td>La voz tarda</td><td>Usa <code>whisper_model: "tiny"</code> (por defecto). <code>base</code> y <code>small</code> son más precisos pero más lentos.</td></tr>

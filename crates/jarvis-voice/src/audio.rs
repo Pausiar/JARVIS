@@ -45,22 +45,28 @@ impl Resampler {
 
 /// Arranca la captura en un hilo propio. Los bloques re-muestreados a 16 kHz
 /// llegan por `sink`; el nivel suavizado (f32 en bits) se actualiza en `level`.
+/// La captura se detiene (y libera el micrófono) cuando `stop` pasa a `true`.
 pub fn spawn_capture(
     sink: Sender<Vec<f32>>,
     level: Arc<AtomicU32>,
     on_error: Arc<dyn Fn(String) + Send + Sync>,
+    stop: Arc<AtomicBool>,
 ) {
     std::thread::Builder::new()
         .name("jarvis-audio".into())
         .spawn(move || {
-            if let Err(e) = run_capture(sink, level) {
+            if let Err(e) = run_capture(sink, level, stop) {
                 on_error(e);
             }
         })
         .ok();
 }
 
-fn run_capture(sink: Sender<Vec<f32>>, level: Arc<AtomicU32>) -> Result<(), String> {
+fn run_capture(
+    sink: Sender<Vec<f32>>,
+    level: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+) -> Result<(), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::SampleFormat;
 
@@ -76,7 +82,6 @@ fn run_capture(sink: Sender<Vec<f32>>, level: Arc<AtomicU32>) -> Result<(), Stri
     let rate = config.sample_rate;
     let channels = config.channels as usize;
 
-    let stop = Arc::new(AtomicBool::new(false));
     let level_cb = level.clone();
     let stop_cb = stop.clone();
 
@@ -148,11 +153,6 @@ pub fn input_device_name() -> Option<String> {
     let host = cpal::default_host();
     let device = host.default_input_device()?;
     device.description().ok().map(|d| d.to_string())
-}
-
-/// Estado para detener la captura (no lo usa el backend: vive hasta salir).
-pub struct CaptureControl {
-    pub stop: Arc<AtomicBool>,
 }
 
 #[cfg(test)]

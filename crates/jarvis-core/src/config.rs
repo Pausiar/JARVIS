@@ -224,25 +224,78 @@ impl Config {
     }
 
     pub fn normalize_fields(&mut self) {
+        self.user_name = self.user_name.trim().to_string();
+        if self.user_name.is_empty() {
+            self.user_name = "Señor".into();
+        }
+        self.language = self.language.trim().to_lowercase();
+        if self.language.is_empty() {
+            self.language = "es".into();
+        }
         self.brain_mode = self.brain_mode.trim().to_lowercase();
+        if !matches!(self.brain_mode.as_str(), "auto" | "local" | "cloud") {
+            self.brain_mode = "auto".into();
+        }
         self.cloud_provider = self.cloud_provider.trim().to_lowercase();
         if self.cloud_provider == "nim" {
             self.cloud_provider = "nvidia".into();
+        }
+        if !matches!(self.cloud_provider.as_str(), "github" | "gemini" | "nvidia") {
+            self.cloud_provider = "github".into();
+        }
+        self.github_token = self.github_token.trim().to_string();
+        self.gemini_api_key = self.gemini_api_key.trim().to_string();
+        self.nvidia_api_key = self.nvidia_api_key.trim().to_string();
+        self.github_model = self.github_model.trim().to_string();
+        if self.github_model.is_empty() {
+            self.github_model = "gpt-4o-mini".into();
+        }
+        self.gemini_model = self.gemini_model.trim().to_string();
+        if self.gemini_model.is_empty() {
+            self.gemini_model = "gemini-2.5-flash".into();
         }
         self.nvidia_model = self.nvidia_model.trim().to_string();
         if self.nvidia_model.is_empty() {
             self.nvidia_model = "nvidia/nemotron-3.5-bolt-e4b".into();
         }
-        self.whisper_model = self.whisper_model.trim().to_lowercase();
-        if self.llm_timeout_secs < 10 {
-            self.llm_timeout_secs = 10;
+        // Limpiar barra final del host de Ollama
+        self.ollama_host = self.ollama_host.trim().to_string();
+        while self.ollama_host.ends_with('/') {
+            self.ollama_host.pop();
         }
+        if self.ollama_host.is_empty() {
+            self.ollama_host = "http://localhost:11434".into();
+        }
+        self.ollama_model = self.ollama_model.trim().to_string();
+        if self.ollama_model.is_empty() {
+            self.ollama_model = "qwen2.5:7b".into();
+        }
+        self.llm_timeout_secs = self.llm_timeout_secs.clamp(10, 600);
         if self.max_agent_steps == 0 {
             self.max_agent_steps = 6;
         }
-        // Limpiar barra final del host de Ollama
-        while self.ollama_host.ends_with('/') {
-            self.ollama_host.pop();
+        self.max_agent_steps = self.max_agent_steps.min(50);
+        self.temperature = self.temperature.clamp(0.0, 2.0);
+
+        self.wake_word = self.wake_word.trim().to_lowercase();
+        if self.wake_word.is_empty() {
+            self.wake_word = "jarvis".into();
+        }
+        self.vad_threshold = self.vad_threshold.clamp(0.001, 0.5);
+        self.whisper_model = self.whisper_model.trim().to_lowercase();
+        if self.whisper_model.is_empty() {
+            self.whisper_model = "tiny".into();
+        }
+        self.whisper_language = self.whisper_language.trim().to_lowercase();
+        if self.whisper_language.is_empty() {
+            self.whisper_language = "es".into();
+        }
+        self.tts_rate = self.tts_rate.clamp(0.5, 2.0);
+        self.tts_voice = self.tts_voice.trim().to_string();
+
+        self.hotkey = self.hotkey.trim().to_lowercase();
+        if self.hotkey.is_empty() {
+            self.hotkey = "ctrl+shift+j".into();
         }
     }
 
@@ -344,6 +397,36 @@ mod tests {
         c.nvidia_model = "  ".into();
         c.normalize_fields();
         assert_eq!(c.nvidia_model, "nvidia/nemotron-3.5-bolt-e4b");
+    }
+
+    #[test]
+    fn normalize_fills_and_clamps_fields() {
+        let mut c = Config::default();
+        c.user_name = "  ".into();
+        c.language = "".into();
+        c.brain_mode = "raro".into();
+        c.cloud_provider = "raro".into();
+        c.ollama_host = "  ".into();
+        c.wake_word = " ".into();
+        c.whisper_language = "".into();
+        c.temperature = 9.0;
+        c.tts_rate = 0.1;
+        c.vad_threshold = 0.0;
+        c.hotkey = "".into();
+        c.llm_timeout_secs = 1;
+        c.normalize_fields();
+        assert_eq!(c.user_name, "Señor");
+        assert_eq!(c.language, "es");
+        assert_eq!(c.brain_mode, "auto");
+        assert_eq!(c.cloud_provider, "github");
+        assert_eq!(c.ollama_host, "http://localhost:11434");
+        assert_eq!(c.wake_word, "jarvis");
+        assert_eq!(c.whisper_language, "es");
+        assert_eq!(c.temperature, 2.0);
+        assert_eq!(c.tts_rate, 0.5);
+        assert_eq!(c.vad_threshold, 0.001);
+        assert_eq!(c.hotkey, "ctrl+shift+j");
+        assert_eq!(c.llm_timeout_secs, 10);
     }
 
     #[test]

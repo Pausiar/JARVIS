@@ -207,7 +207,8 @@ Lo que recuerdas del usuario:
                     if all_text.trim().is_empty() {
                         events.emit(AppEvent::Error(format!("IA: {}", truncate_chars(&e.to_string(), 300))));
                         let msg = format!(
-                            "Me temo que no he podido contactar con el modelo de IA, señor ({}). Revise data/config.json: clave de GitHub/Gemini/NVIDIA o que Ollama esté en marcha.",
+                            "Me temo que no he podido contactar con el modelo de IA, {} ({}). Revise los Ajustes: clave de GitHub/Gemini/NVIDIA o que Ollama esté en marcha.",
+                            self.config.user_name.to_lowercase(),
                             truncate_chars(&e.to_string(), 160)
                         );
                         return self.finish(msg, tools_used, false, events);
