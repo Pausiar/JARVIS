@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Modelo por defecto de NVIDIA NIM (build.nvidia.com) con tool calling.
+pub const NVIDIA_DEFAULT_MODEL: &str = "qwen/qwen4-35b-a3b";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -23,7 +26,7 @@ pub struct Config {
     pub github_model: String,
     pub gemini_api_key: String,
     pub gemini_model: String,
-    /// NVIDIA NIM (build.nvidia.com): clave `nvapi-...` y modelo, p. ej. "nvidia/nemotron-3.5-bolt-e4b".
+    /// NVIDIA NIM (build.nvidia.com): clave `nvapi-...` y modelo, p. ej. "qwen/qwen4-35b-a3b".
     pub nvidia_api_key: String,
     pub nvidia_model: String,
 
@@ -69,7 +72,7 @@ impl Default for Config {
             gemini_api_key: String::new(),
             gemini_model: "gemini-2.5-flash".into(),
             nvidia_api_key: String::new(),
-            nvidia_model: "nvidia/nemotron-3.5-bolt-e4b".into(),
+            nvidia_model: NVIDIA_DEFAULT_MODEL.into(),
             llm_timeout_secs: 90,
             max_agent_steps: 8,
             temperature: 0.4,
@@ -255,8 +258,14 @@ impl Config {
             self.gemini_model = "gemini-2.5-flash".into();
         }
         self.nvidia_model = self.nvidia_model.trim().to_string();
-        if self.nvidia_model.is_empty() {
-            self.nvidia_model = "nvidia/nemotron-3.5-bolt-e4b".into();
+        // El antiguo modelo por defecto (nemotron-3.5-bolt-e4b) se queda colgado
+        // en chat/completions; se migra al modelo actual para que NVIDIA NIM funcione.
+        if self.nvidia_model.is_empty()
+            || self
+                .nvidia_model
+                .eq_ignore_ascii_case("nvidia/nemotron-3.5-bolt-e4b")
+        {
+            self.nvidia_model = NVIDIA_DEFAULT_MODEL.into();
         }
         // Limpiar barra final del host de Ollama
         self.ollama_host = self.ollama_host.trim().to_string();
@@ -387,7 +396,7 @@ mod tests {
         c.nvidia_api_key = "nvapi-test".into();
         let creds = c.cloud_creds().unwrap();
         assert_eq!(creds.provider, "nvidia");
-        assert_eq!(creds.model, "nvidia/nemotron-3.5-bolt-e4b");
+        assert_eq!(creds.model, NVIDIA_DEFAULT_MODEL);
         c.github_token = "gh".into();
         assert_eq!(c.cloud_creds().unwrap().provider, "github");
         c.cloud_provider = "nvidia".into();
@@ -396,7 +405,11 @@ mod tests {
         assert_eq!(all[1].provider, "github");
         c.nvidia_model = "  ".into();
         c.normalize_fields();
-        assert_eq!(c.nvidia_model, "nvidia/nemotron-3.5-bolt-e4b");
+        assert_eq!(c.nvidia_model, NVIDIA_DEFAULT_MODEL);
+        // El modelo antiguo por defecto se migra al actual.
+        c.nvidia_model = "nvidia/nemotron-3.5-bolt-e4b".into();
+        c.normalize_fields();
+        assert_eq!(c.nvidia_model, NVIDIA_DEFAULT_MODEL);
     }
 
     #[test]

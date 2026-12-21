@@ -241,10 +241,13 @@ impl Router {
             req = req.bearer_auth(key);
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| LlmError::Http(format!("sin conexión ({e})")))?;
+        let resp = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                LlmError::Http(format!("tiempo agotado tras {} s", self.timeout_secs))
+            } else {
+                LlmError::Http(format!("sin conexión ({e})"))
+            }
+        })?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -291,7 +294,13 @@ impl Router {
             if cancel.load(Ordering::Relaxed) {
                 return Err(LlmError::Cancelled);
             }
-            let bytes = chunk.map_err(|e| LlmError::Http(format!("stream interrumpido ({e})")))?;
+            let bytes = chunk.map_err(|e| {
+                if e.is_timeout() {
+                    LlmError::Http(format!("tiempo agotado tras {} s", self.timeout_secs))
+                } else {
+                    LlmError::Http(format!("stream interrumpido ({e})"))
+                }
+            })?;
             buf.extend_from_slice(&bytes);
             while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                 let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
@@ -652,7 +661,10 @@ mod tests {
             p[0].endpoint,
             "https://integrate.api.nvidia.com/v1/chat/completions"
         );
-        assert_eq!(p[0].label, "NVIDIA NIM · nvidia/nemotron-3.5-bolt-e4b");
+        assert_eq!(
+            p[0].label,
+            format!("NVIDIA NIM · {}", crate::config::NVIDIA_DEFAULT_MODEL)
+        );
         assert_eq!(p[0].api_key.as_deref(), Some("nvapi-test"));
         assert_eq!(p[1].kind, ProviderKind::Ollama);
 

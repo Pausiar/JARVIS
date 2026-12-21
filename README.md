@@ -34,7 +34,7 @@ rápido, con voz manos libres, control real del equipo y memoria persistente.
   - Ollama local: instala [Ollama](https://ollama.com) y ejecuta `ollama pull qwen2.5:7b` (bueno con herramientas). Cualquier modelo con *tool calling* sirve.
   - GitHub Models: token en [github.com/settings/tokens](https://github.com/settings/tokens) (modelo por defecto `gpt-4o-mini`).
   - Google Gemini: clave gratis en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (modelo por defecto `gemini-2.5-flash`).
-  - NVIDIA NIM: clave gratuita en [build.nvidia.com/settings](https://build.nvidia.com/settings) (variable `NVIDIA_API_KEY`; modelo por defecto `nvidia/nemotron-3.5-bolt-e4b`, con *tool calling*).
+  - NVIDIA NIM: clave gratuita en [build.nvidia.com/settings](https://build.nvidia.com/settings) (variable `NVIDIA_API_KEY`; modelo por defecto `qwen/qwen4-35b-a3b`, con *tool calling*).
 - **Internet solo la primera vez** para descargar el modelo de voz Whisper (`tiny` cuantizado, ~42 MB; `base` ~290 MB; `small` ~970 MB).
 
 ---
@@ -77,7 +77,7 @@ Se crea `config.json` con valores por defecto (en `data\` durante el desarrollo;
 {
   "cloud_provider": "nvidia",
   "nvidia_api_key": "nvapi-...",
-  "nvidia_model": "nvidia/nemotron-3.5-bolt-e4b",
+  "nvidia_model": "qwen/qwen4-35b-a3b",
   "github_token": "github_pat_...",
   "gemini_api_key": "AIza...",
   "brain_mode": "auto"
@@ -142,7 +142,7 @@ Con el instalador, usa `%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe` en lugar de `
 | `github_token`, `gemini_api_key`, `nvidia_api_key` | `""` | Claves API (mejor aquí o en variables de entorno). La de NVIDIA empieza por `nvapi-`. |
 | `github_model` | `"gpt-4o-mini"` | Modelo de GitHub Models. |
 | `gemini_model` | `"gemini-2.5-flash"` | Modelo de Gemini. |
-| `nvidia_model` | `"nvidia/nemotron-3.5-bolt-e4b"` | Modelo de NVIDIA NIM (cualquier modelo de build.nvidia.com con *tool calling*). |
+| `nvidia_model` | `"qwen/qwen4-35b-a3b"` | Modelo de NVIDIA NIM (cualquier modelo de build.nvidia.com con *tool calling*). |
 | `ollama_host` | `"http://localhost:11434"` | Servidor Ollama. |
 | `ollama_model` | `"qwen2.5:7b"` | Modelo local (usa uno con soporte de herramientas). |
 | `llm_timeout_secs` | `90` | Tiempo máximo por petición al LLM. |

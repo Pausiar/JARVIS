@@ -38,7 +38,7 @@
       <a class="btn primary" href="https://github.com/Pausiar/JARVIS/releases/latest">Descargar para Windows</a>
       <a class="btn" href="https://github.com/Pausiar/JARVIS">Código en GitHub</a>
     </div>
-    <p class="meta">v1.1.0 · Windows 10/11 · Rust · Licencia MIT</p>
+    <p class="meta">v1.1.1 · Windows 10/11 · Rust · Licencia MIT</p>
   </section>
 
   <section class="wrap features" aria-label="Características">
@@ -71,7 +71,7 @@
   <section class="wrap" id="instalacion">
     <h2>Instalación</h2>
     <ol class="steps">
-      <li>Descarga <code>JARVIS-Setup-1.1.0.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
+      <li>Descarga <code>JARVIS-Setup-1.1.1.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
       <li>El asistente instala J.A.R.V.I.S. para tu usuario en <code>%LOCALAPPDATA%\Programs\JARVIS</code>, sin pedir administrador.</li>
       <li>Crea el acceso directo <strong>JARVIS</strong> en el escritorio y en el menú Inicio.</li>
       <li>Abre JARVIS desde el acceso directo.</li>
@@ -96,7 +96,7 @@
     <pre><code>{
   "cloud_provider": "nvidia",
   "nvidia_api_key": "nvapi-...",
-  "nvidia_model": "nvidia/nemotron-3.5-bolt-e4b",
+  "nvidia_model": "qwen/qwen4-35b-a3b",
   "brain_mode": "auto"
 }</code></pre>
 
@@ -108,7 +108,7 @@
         <tbody>
           <tr>
             <td><strong>NVIDIA NIM</strong></td>
-            <td><code>cloud_provider: "nvidia"</code>, <code>nvidia_api_key</code>, <code>nvidia_model</code> (por defecto <code>nvidia/nemotron-3.5-bolt-e4b</code>)</td>
+            <td><code>cloud_provider: "nvidia"</code>, <code>nvidia_api_key</code>, <code>nvidia_model</code> (por defecto <code>qwen/qwen4-35b-a3b</code>)</td>
             <td>Gratuita en <a href="https://build.nvidia.com/settings">build.nvidia.com/settings</a> (<code>nvapi-...</code>). Variable: <code>NVIDIA_API_KEY</code>.</td>
           </tr>
           <tr>
@@ -205,7 +205,7 @@ jarvis --help                # ayuda</code></pre>
           <tr><td><code>language</code></td><td><code>"es"</code></td><td>Idioma de respuesta y voz.</td></tr>
           <tr><td><code>brain_mode</code></td><td><code>"auto"</code></td><td><code>auto</code> / <code>local</code> / <code>cloud</code>.</td></tr>
           <tr><td><code>cloud_provider</code></td><td><code>"github"</code></td><td>Proveedor preferido: <code>github</code>, <code>gemini</code> o <code>nvidia</code>.</td></tr>
-          <tr><td><code>nvidia_api_key</code>, <code>nvidia_model</code></td><td><code>""</code>, <code>"nvidia/nemotron-3.5-bolt-e4b"</code></td><td>Clave y modelo de NVIDIA NIM.</td></tr>
+          <tr><td><code>nvidia_api_key</code>, <code>nvidia_model</code></td><td><code>""</code>, <code>"qwen/qwen4-35b-a3b"</code></td><td>Clave y modelo de NVIDIA NIM.</td></tr>
           <tr><td><code>github_token</code>, <code>github_model</code></td><td><code>""</code>, <code>"gpt-4o-mini"</code></td><td>Token y modelo de GitHub Models.</td></tr>
           <tr><td><code>gemini_api_key</code>, <code>gemini_model</code></td><td><code>""</code>, <code>"gemini-2.5-flash"</code></td><td>Clave y modelo de Google Gemini.</td></tr>
           <tr><td><code>ollama_host</code></td><td><code>"http://localhost:11434"</code></td><td>Servidor Ollama.</td></tr>
