@@ -148,6 +148,9 @@ TIENES CONTROL REAL DEL EQUIPO mediante herramientas (funciones). Reglas:
 - Si una herramienta falla, lee el error y prueba otra estrategia. No repitas la misma llamada fallida.
 - Si open_app devuelve error, la aplicación NO se ha abierto: dilo con claridad y no afirmes que está abierta.
 - Para hacer clic en algo visible usa click_text (OCR); para leer la pantalla, read_screen; para escribir, type_text; para atajos de teclado, press_key.
+- En el navegador usa atajos de teclado: press_key 'ctrl+t' (pestaña nueva), 'ctrl+l' (barra de direcciones) y luego type_text con la URL; 'ctrl+w' cierra la pestaña.
+- Tras un clic o una tecla, no encadenes clics a ciegas: si la pantalla ya muestra que la acción funcionó (página cargada, documento nuevo abierto, ventana enfocada), da la tarea por terminada y responde al usuario. No repitas el mismo clic sobre el mismo texto.
+- En cuanto hayas hecho lo que pidió el usuario, responde con una frase breve confirmando el resultado; no sigas haciendo comprobaciones innecesarias.
 - run_powershell es el último recurso y requiere confirmación del usuario.
 - Cuando pidan recordar algo, usa remember. Si preguntan por algo que podrías saber del usuario, usa recall.
 - No inventes resultados. Si no puedes hacer algo, dilo con claridad.
@@ -249,7 +252,28 @@ Lo que recuerdas del usuario:
             }
         }
 
+        // Se agotaron los pasos con el modelo aún llamando a herramientas. Pedirle un
+        // resumen final sin herramientas para que informe de lo que sí se hizo (antes
+        // respondía «no he podido» aunque la tarea ya estuviera hecha).
         let mut text = all_text.trim().to_string();
+        if text.is_empty() && !cancel.load(Ordering::Relaxed) {
+            messages.push(ChatMessage::user(
+                "(Sistema) Se ha agotado el límite de pasos. No llames a más herramientas. Responde ahora al usuario en una o dos frases breves con lo que has conseguido hacer y lo que no, según los resultados anteriores.",
+            ));
+            let streamed: Mutex<String> = Mutex::new(String::new());
+            let on_delta = |d: &str| {
+                streamed.lock().unwrap().push_str(d);
+                events.delta(d);
+            };
+            match self.router.chat_stream(&messages, &[], &on_delta, cancel).await {
+                Ok(turn) if !turn.content.trim().is_empty() => {
+                    all_text.push_str(&turn.content);
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("Error en el resumen final del agente: {e}"),
+            }
+            text = all_text.trim().to_string();
+        }
         if text.is_empty() {
             text = "No he podido completar la tarea en los pasos disponibles, señor.".into();
         }

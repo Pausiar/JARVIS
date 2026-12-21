@@ -994,6 +994,8 @@ pub fn click_on_text(paths: &Paths, language: &str, query: &str) -> Result<Strin
     std::thread::sleep(std::time::Duration::from_millis(80));
     e.button(Button::Left, Direction::Click)
         .map_err(|err| format!("No se pudo hacer clic: {err}"))?;
+    // Dar un instante a que la interfaz reaccione antes de la siguiente captura/OCR.
+    std::thread::sleep(std::time::Duration::from_millis(350));
     Ok(format!("Clic en '{}' ({cx}, {cy}).", truncate_chars(&text, 60)))
 }
 

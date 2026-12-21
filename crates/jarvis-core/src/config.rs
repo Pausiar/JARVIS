@@ -74,7 +74,7 @@ impl Default for Config {
             nvidia_api_key: String::new(),
             nvidia_model: NVIDIA_DEFAULT_MODEL.into(),
             llm_timeout_secs: 90,
-            max_agent_steps: 8,
+            max_agent_steps: 16,
             temperature: 0.4,
             wake_word: "jarvis".into(),
             wake_word_enabled: true,
@@ -280,10 +280,11 @@ impl Config {
             self.ollama_model = "qwen2.5:7b".into();
         }
         self.llm_timeout_secs = self.llm_timeout_secs.clamp(10, 600);
-        if self.max_agent_steps == 0 {
-            self.max_agent_steps = 6;
+        // El antiguo valor por defecto (8) se queda corto en tareas con OCR y navegador.
+        if self.max_agent_steps == 0 || self.max_agent_steps == 8 {
+            self.max_agent_steps = 16;
         }
-        self.max_agent_steps = self.max_agent_steps.min(50);
+        self.max_agent_steps = self.max_agent_steps.clamp(6, 50);
         self.temperature = self.temperature.clamp(0.0, 2.0);
 
         self.wake_word = self.wake_word.trim().to_lowercase();
@@ -428,6 +429,7 @@ mod tests {
         c.vad_threshold = 0.0;
         c.hotkey = "".into();
         c.llm_timeout_secs = 1;
+        c.max_agent_steps = 8;
         c.normalize_fields();
         assert_eq!(c.user_name, "Señor");
         assert_eq!(c.language, "es");
@@ -441,6 +443,7 @@ mod tests {
         assert_eq!(c.vad_threshold, 0.001);
         assert_eq!(c.hotkey, "ctrl+shift+j");
         assert_eq!(c.llm_timeout_secs, 10);
+        assert_eq!(c.max_agent_steps, 16);
     }
 
     #[test]

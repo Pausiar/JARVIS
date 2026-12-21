@@ -258,7 +258,7 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
 
     r.register(
         "click_text",
-        "Lee la pantalla con OCR y hace clic sobre el texto indicado (enlace, botón, palabra visible).",
+        "Lee la pantalla con OCR y hace clic sobre el texto indicado (enlace, botón, palabra visible); espera un instante a que la interfaz reaccione.",
         object(json!({"text": p("string", "Texto visible en pantalla sobre el que hacer clic")}), &["text"]),
         false,
         {

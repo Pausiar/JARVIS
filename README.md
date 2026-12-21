@@ -146,7 +146,7 @@ Con el instalador, usa `%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe` en lugar de `
 | `ollama_host` | `"http://localhost:11434"` | Servidor Ollama. |
 | `ollama_model` | `"qwen2.5:7b"` | Modelo local (usa uno con soporte de herramientas). |
 | `llm_timeout_secs` | `90` | Tiempo máximo por petición al LLM. |
-| `max_agent_steps` | `8` | Pasos máximos del bucle de herramientas. |
+| `max_agent_steps` | `16` | Pasos máximos del bucle de herramientas. |
 | `temperature` | `0.4` | Creatividad del modelo. |
 | `wake_word` | `"jarvis"` | Palabra de activación. |
 | `wake_word_enabled` | `true` | Escucha continua con wake word. |
