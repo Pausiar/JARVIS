@@ -38,7 +38,7 @@
       <a class="btn primary" href="https://github.com/Pausiar/JARVIS/releases/latest">Descargar para Windows</a>
       <a class="btn" href="https://github.com/Pausiar/JARVIS">Código en GitHub</a>
     </div>
-    <p class="meta">v1.1.5 · Windows 10/11 · Rust · Licencia MIT</p>
+    <p class="meta">v1.1.6 · Windows 10/11 · Rust · Licencia MIT</p>
   </section>
 
   <section class="wrap features" aria-label="Características">
@@ -71,7 +71,7 @@
   <section class="wrap" id="instalacion">
     <h2>Instalación</h2>
     <ol class="steps">
-      <li>Descarga <code>JARVIS-Setup-1.1.5.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
+      <li>Descarga <code>JARVIS-Setup-1.1.6.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
       <li>El asistente instala J.A.R.V.I.S. para tu usuario en <code>%LOCALAPPDATA%\Programs\JARVIS</code>, sin pedir administrador.</li>
       <li>Crea el acceso directo <strong>JARVIS</strong> en el escritorio y en el menú Inicio.</li>
       <li>Abre JARVIS desde el acceso directo.</li>
@@ -96,7 +96,7 @@
     <pre><code>{
   "cloud_provider": "nvidia",
   "nvidia_api_key": "nvapi-...",
-  "nvidia_model": "qwen/qwen4-35b-a3b",
+  "nvidia_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
   "brain_mode": "auto"
 }</code></pre>
 
@@ -108,7 +108,7 @@
         <tbody>
           <tr>
             <td><strong>NVIDIA NIM</strong></td>
-            <td><code>cloud_provider: "nvidia"</code>, <code>nvidia_api_key</code>, <code>nvidia_model</code> (por defecto <code>qwen/qwen4-35b-a3b</code>)</td>
+            <td><code>cloud_provider: "nvidia"</code>, <code>nvidia_api_key</code>, <code>nvidia_model</code> (por defecto <code>nvidia/nemotron-3.5-lightning-30b-a3b</code>)</td>
             <td>Gratuita en <a href="https://build.nvidia.com/settings">build.nvidia.com/settings</a> (<code>nvapi-...</code>). Variable: <code>NVIDIA_API_KEY</code>.</td>
           </tr>
           <tr>
@@ -130,7 +130,7 @@
       </table>
     </div>
 
-    <p><code>cloud_provider</code> elige el proveedor preferido (<code>github</code>, <code>gemini</code> o <code>nvidia</code>). Los demás con clave quedan como respaldo. Usa un modelo con <em>tool calling</em>; en NVIDIA NIM puedes poner cualquier modelo de <a href="https://build.nvidia.com">build.nvidia.com</a> en <code>nvidia_model</code>.</p>
+    <p><code>cloud_provider</code> elige el proveedor preferido (<code>github</code>, <code>gemini</code> o <code>nvidia</code>). Los demás con clave quedan como respaldo. Usa un modelo con <em>tool calling</em>; en NVIDIA NIM puedes poner cualquier modelo de <a href="https://build.nvidia.com">build.nvidia.com</a> en <code>nvidia_model</code>. Con los modelos Nemotron 3.x de NIM, JARVIS desactiva el modo razonamiento para que respondan en ~1–2 s en vez de tardar decenas de segundos.</p>
 
     <div class="table-wrap">
       <table>
@@ -205,7 +205,7 @@ jarvis --help                # ayuda</code></pre>
           <tr><td><code>language</code></td><td><code>"es"</code></td><td>Idioma de respuesta y voz.</td></tr>
           <tr><td><code>brain_mode</code></td><td><code>"auto"</code></td><td><code>auto</code> / <code>local</code> / <code>cloud</code>.</td></tr>
           <tr><td><code>cloud_provider</code></td><td><code>"github"</code></td><td>Proveedor preferido: <code>github</code>, <code>gemini</code> o <code>nvidia</code>.</td></tr>
-          <tr><td><code>nvidia_api_key</code>, <code>nvidia_model</code></td><td><code>""</code>, <code>"qwen/qwen4-35b-a3b"</code></td><td>Clave y modelo de NVIDIA NIM.</td></tr>
+          <tr><td><code>nvidia_api_key</code>, <code>nvidia_model</code></td><td><code>""</code>, <code>"nvidia/nemotron-3.5-lightning-30b-a3b"</code></td><td>Clave y modelo de NVIDIA NIM. Los antiguos valores por defecto (<code>qwen/qwen4-35b-a3b</code>, <code>nvidia/nemotron-3.5-bolt-e4b</code>) se migran solos al actual.</td></tr>
           <tr><td><code>github_token</code>, <code>github_model</code></td><td><code>""</code>, <code>"gpt-4o-mini"</code></td><td>Token y modelo de GitHub Models.</td></tr>
           <tr><td><code>gemini_api_key</code>, <code>gemini_model</code></td><td><code>""</code>, <code>"gemini-2.5-flash"</code></td><td>Clave y modelo de Google Gemini.</td></tr>
           <tr><td><code>ollama_host</code></td><td><code>"http://localhost:11434"</code></td><td>Servidor Ollama.</td></tr>
@@ -256,6 +256,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1<
         <tbody>
           <tr><td>«No he podido contactar con el modelo»</td><td>Sin clave en la nube y Ollama apagado. Revisa las claves en <strong>Ajustes</strong> (o en <code>config.json</code>) o arranca Ollama (<code>ollama serve</code> y <code>ollama pull &lt;modelo&gt;</code>).</td></tr>
           <tr><td>NVIDIA NIM devuelve 401/403</td><td>Revisa que <code>nvidia_api_key</code> empiece por <code>nvapi-</code> y que el modelo exista en build.nvidia.com; cámbialo en <code>nvidia_model</code>.</td></tr>
+          <tr><td>NVIDIA NIM no responde o tarda mucho</td><td>Desde v1.1.6 el modelo por defecto es <code>nvidia/nemotron-3.5-lightning-30b-a3b</code> (respuesta ~1–2 s, con razonamiento desactivado). El antiguo <code>qwen/qwen4-35b-a3b</code> puede tardar más de 90 s en el plan gratuito: si lo tienes en <code>config.json</code>, se cambia solo al nuevo. La lista de modelos gratuitos de NIM cambia; compruébala en build.nvidia.com y elige otro con <em>tool calling</em> en <code>nvidia_model</code>.</td></tr>
           <tr><td>No me oye o se activa solo</td><td>Ajusta <code>vad_threshold</code> (súbelo con ruido, bájalo si hablas bajo) o usa el botón <strong>Hablar</strong>.</td></tr>
           <tr><td>La voz tarda</td><td>Usa <code>whisper_model: "small"</code> (~3 s por orden). <code>turbo</code> (por defecto) es el más preciso pero tarda unos 8 s.</td></tr>
           <tr><td>La voz neuronal no suena</td><td>Comprueba la descarga en <code>data\models\supertonic3</code> y el altavoz; si falla, JARVIS usa las voces de Windows. Puedes forzarlas con <code>tts_engine: "system"</code>.</td></tr>

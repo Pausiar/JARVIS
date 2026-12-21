@@ -221,15 +221,7 @@ impl Router {
         on_delta: &(dyn Fn(&str) + Send + Sync),
         cancel: &Arc<AtomicBool>,
     ) -> Result<AssistantTurn, LlmError> {
-        let mut body = json!({
-            "model": provider.model,
-            "messages": messages_to_json(messages),
-            "stream": true,
-            "temperature": self.temperature,
-        });
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools.to_vec());
-        }
+        let body = chat_request_body(provider, messages, tools, self.temperature);
 
         let mut req = self
             .http
@@ -413,6 +405,32 @@ impl Router {
             None => "Sin proveedor de IA".into(),
         }
     }
+}
+
+/// Cuerpo de la petición de chat (compatible OpenAI). En NVIDIA NIM con
+/// modelos Nemotron 3 desactiva el modo razonamiento: si no, tardan decenas
+/// de segundos en empezar a responder y agotan el tiempo de espera.
+fn chat_request_body(
+    provider: &Provider,
+    messages: &[ChatMessage],
+    tools: &[Value],
+    temperature: f32,
+) -> Value {
+    let mut body = json!({
+        "model": provider.model,
+        "messages": messages_to_json(messages),
+        "stream": true,
+        "temperature": temperature,
+    });
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(tools.to_vec());
+    }
+    if provider.kind == ProviderKind::Nvidia
+        && provider.model.to_ascii_lowercase().contains("nemotron-3")
+    {
+        body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+    }
+    body
 }
 
 fn messages_to_json(messages: &[ChatMessage]) -> Vec<Value> {
@@ -673,5 +691,30 @@ mod tests {
         cfg.brain_mode = "cloud".into();
         let kinds: Vec<ProviderKind> = build_providers(&cfg).into_iter().map(|p| p.kind).collect();
         assert_eq!(kinds, vec![ProviderKind::Nvidia, ProviderKind::Github]);
+    }
+
+    #[test]
+    fn nvidia_nemotron_disables_thinking_but_other_models_do_not() {
+        let mut cfg = Config::default();
+        cfg.nvidia_api_key = "nvapi-test".into();
+        assert!(cfg.nvidia_model.contains("nemotron-3.5-lightning"));
+        let p = build_providers(&cfg);
+        let body = chat_request_body(&p[0], &[], &[], 0.4);
+        assert_eq!(body["stream"], true);
+        assert_eq!(
+            body["chat_template_kwargs"]["enable_thinking"],
+            serde_json::json!(false)
+        );
+        // Un modelo de NIM sin modo razonamiento no recibe el parámetro extra.
+        cfg.nvidia_model = "qwen/qwen4-35b-a3b".into();
+        let p = build_providers(&cfg);
+        let body = chat_request_body(&p[0], &[], &[], 0.4);
+        assert!(body.get("chat_template_kwargs").is_none());
+        // Tampoco los proveedores que no son NVIDIA NIM.
+        cfg.github_token = "gh".into();
+        cfg.cloud_provider = "github".into();
+        let p = build_providers(&cfg);
+        let body = chat_request_body(&p[0], &[], &[], 0.4);
+        assert!(body.get("chat_template_kwargs").is_none());
     }
 }

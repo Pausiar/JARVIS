@@ -1001,7 +1001,7 @@ impl JarvisApp {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut draft.nvidia_model)
                                                 .desired_width(360.0)
-                                                .hint_text("qwen/qwen4-35b-a3b"),
+                                                .hint_text("nvidia/nemotron-3.5-lightning-30b-a3b"),
                                         );
                                         ui.end_row();
                                     });

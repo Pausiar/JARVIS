@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Modelo por defecto de NVIDIA NIM (build.nvidia.com) con tool calling.
-pub const NVIDIA_DEFAULT_MODEL: &str = "qwen/qwen4-35b-a3b";
+pub const NVIDIA_DEFAULT_MODEL: &str = "nvidia/nemotron-3.5-lightning-30b-a3b";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,7 +26,7 @@ pub struct Config {
     pub github_model: String,
     pub gemini_api_key: String,
     pub gemini_model: String,
-    /// NVIDIA NIM (build.nvidia.com): clave `nvapi-...` y modelo, p. ej. "qwen/qwen4-35b-a3b".
+    /// NVIDIA NIM (build.nvidia.com): clave `nvapi-...` y modelo, p. ej. "nvidia/nemotron-3.5-lightning-30b-a3b".
     pub nvidia_api_key: String,
     pub nvidia_model: String,
 
@@ -261,12 +261,17 @@ impl Config {
             self.gemini_model = "gemini-2.5-flash".into();
         }
         self.nvidia_model = self.nvidia_model.trim().to_string();
-        // El antiguo modelo por defecto (nemotron-3.5-bolt-e4b) se queda colgado
-        // en chat/completions; se migra al modelo actual para que NVIDIA NIM funcione.
+        // Antiguos modelos por defecto: nemotron-3.5-bolt-e4b se colgaba en
+        // chat/completions y qwen/qwen4-35b-a3b tarda más de 90 s (agotaba el
+        // tiempo). Se migran al modelo actual para que NVIDIA NIM funcione.
+        let old_default = [
+            "nvidia/nemotron-3.5-bolt-e4b",
+            "qwen/qwen4-35b-a3b",
+        ];
         if self.nvidia_model.is_empty()
-            || self
-                .nvidia_model
-                .eq_ignore_ascii_case("nvidia/nemotron-3.5-bolt-e4b")
+            || old_default
+                .iter()
+                .any(|m| self.nvidia_model.eq_ignore_ascii_case(m))
         {
             self.nvidia_model = NVIDIA_DEFAULT_MODEL.into();
         }
@@ -415,10 +420,18 @@ mod tests {
         c.nvidia_model = "  ".into();
         c.normalize_fields();
         assert_eq!(c.nvidia_model, NVIDIA_DEFAULT_MODEL);
-        // El modelo antiguo por defecto se migra al actual.
+        // Los modelos antiguos por defecto se migran al actual.
         c.nvidia_model = "nvidia/nemotron-3.5-bolt-e4b".into();
         c.normalize_fields();
         assert_eq!(c.nvidia_model, NVIDIA_DEFAULT_MODEL);
+        c.nvidia_model = "qwen/qwen4-35b-a3b".into();
+        c.normalize_fields();
+        assert_eq!(c.nvidia_model, NVIDIA_DEFAULT_MODEL);
+        assert_eq!(NVIDIA_DEFAULT_MODEL, "nvidia/nemotron-3.5-lightning-30b-a3b");
+        // Un modelo elegido a mano se respeta.
+        c.nvidia_model = "thinkingmachines/inkling-2-mini".into();
+        c.normalize_fields();
+        assert_eq!(c.nvidia_model, "thinkingmachines/inkling-2-mini");
     }
 
     #[test]

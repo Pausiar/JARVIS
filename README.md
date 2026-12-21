@@ -34,7 +34,7 @@ rápido, con voz manos libres, control real del equipo y memoria persistente.
   - Ollama local: instala [Ollama](https://ollama.com) y ejecuta `ollama pull qwen2.5:7b` (bueno con herramientas). Cualquier modelo con *tool calling* sirve.
   - GitHub Models: token en [github.com/settings/tokens](https://github.com/settings/tokens) (modelo por defecto `gpt-4o-mini`).
   - Google Gemini: clave gratis en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (modelo por defecto `gemini-2.5-flash`).
-  - NVIDIA NIM: clave gratuita en [build.nvidia.com/settings](https://build.nvidia.com/settings) (variable `NVIDIA_API_KEY`; modelo por defecto `qwen/qwen4-35b-a3b`, con *tool calling*).
+  - NVIDIA NIM: clave gratuita en [build.nvidia.com/settings](https://build.nvidia.com/settings) (variable `NVIDIA_API_KEY`; modelo por defecto `nvidia/nemotron-3.5-lightning-30b-a3b`, con *tool calling* y razonamiento desactivado para responder en ~1–2 s).
 - **Internet solo la primera vez** para descargar el modelo de voz Whisper (`turbo` large-v3-turbo cuantizado, ~574 MB; `small` ~190 MB; `base` ~60 MB) y el de la voz neuronal Supertonic 3 (~404 MB).
 
 ---
@@ -77,7 +77,7 @@ Se crea `config.json` con valores por defecto (en `data\` durante el desarrollo;
 {
   "cloud_provider": "nvidia",
   "nvidia_api_key": "nvapi-...",
-  "nvidia_model": "qwen/qwen4-35b-a3b",
+  "nvidia_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
   "github_token": "github_pat_...",
   "gemini_api_key": "AIza...",
   "brain_mode": "auto"
@@ -142,7 +142,7 @@ Con el instalador, usa `%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe` en lugar de `
 | `github_token`, `gemini_api_key`, `nvidia_api_key` | `""` | Claves API (mejor aquí o en variables de entorno). La de NVIDIA empieza por `nvapi-`. |
 | `github_model` | `"gpt-4o-mini"` | Modelo de GitHub Models. |
 | `gemini_model` | `"gemini-2.5-flash"` | Modelo de Gemini. |
-| `nvidia_model` | `"qwen/qwen4-35b-a3b"` | Modelo de NVIDIA NIM (cualquier modelo de build.nvidia.com con *tool calling*). |
+| `nvidia_model` | `"nvidia/nemotron-3.5-lightning-30b-a3b"` | Modelo de NVIDIA NIM (cualquier modelo de build.nvidia.com con *tool calling*). Los antiguos valores por defecto (`qwen/qwen4-35b-a3b`, `nvidia/nemotron-3.5-bolt-e4b`) se migran solos. |
 | `ollama_host` | `"http://localhost:11434"` | Servidor Ollama. |
 | `ollama_model` | `"qwen2.5:7b"` | Modelo local (usa uno con soporte de herramientas). |
 | `llm_timeout_secs` | `90` | Tiempo máximo por petición al LLM. |
@@ -225,6 +225,7 @@ voz/texto → backend → fastpath (instantáneo) ─┐
 - **`--doctor`** muestra en segundos qué proveedor de IA, voz y micrófono están listos.
 - **«No he podido contactar con el modelo»**: sin clave cloud y sin Ollama en marcha. Arranca `ollama serve`, ejecuta `ollama pull <modelo>` o pon tu clave (`nvidia_api_key`, `github_token` o `gemini_api_key`) en `config.json`.
 - **NVIDIA NIM devuelve error HTTP 401/403**: revisa que `nvidia_api_key` empiece por `nvapi-` y que el modelo exista en [build.nvidia.com](https://build.nvidia.com); puedes cambiar el modelo en `nvidia_model`.
+- **NVIDIA NIM no responde o tarda mucho**: desde v1.1.6 el modelo por defecto es `nvidia/nemotron-3.5-lightning-30b-a3b` (respuesta ~1–2 s; JARVIS desactiva su modo razonamiento). El antiguo `qwen/qwen4-35b-a3b` puede tardar más de 90 s en el plan gratuito y se migra solo al nuevo. La lista de modelos gratuitos de NIM cambia: compruébala en build.nvidia.com y elige otro con *tool calling* en `nvidia_model`.
 - **El modelo local no usa herramientas**: elige un modelo con *tool calling* (por ejemplo `qwen2.5:7b`, `llama3.1:8b`).
 - **La voz tarda**: cambia `whisper_model` a `small` (~3 s por orden) o `base`, o afina `vad_threshold`.
 - **No me oye / se activa solo**: ajusta `vad_threshold` (súbelo con ruido ambiente, bájalo si hablas bajo) o usa push-to-talk.
