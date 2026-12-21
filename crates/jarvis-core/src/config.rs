@@ -40,7 +40,7 @@ pub struct Config {
     /// Umbral mínimo de energía (RMS) para detectar voz.
     pub vad_threshold: f32,
 
-    /// "tiny" (rápido, cuantizado), "base" o "small" (más precisos, más lentos).
+    /// "turbo" (large-v3-turbo cuantizado, recomendado), "small", "base" o "tiny".
     pub whisper_model: String,
     /// Idioma para Whisper ("es", "en", ... o "auto").
     pub whisper_language: String,
@@ -80,7 +80,7 @@ impl Default for Config {
             wake_word_enabled: true,
             mic_enabled: true,
             vad_threshold: 0.02,
-            whisper_model: "tiny".into(),
+            whisper_model: "turbo".into(),
             whisper_language: "es".into(),
             tts_enabled: true,
             tts_rate: 1.0,
@@ -292,8 +292,9 @@ impl Config {
         }
         self.vad_threshold = self.vad_threshold.clamp(0.001, 0.5);
         self.whisper_model = self.whisper_model.trim().to_lowercase();
-        if self.whisper_model.is_empty() {
-            self.whisper_model = "tiny".into();
+        // El antiguo valor por defecto ("tiny") transcribe muy mal; se migra a "turbo".
+        if !matches!(self.whisper_model.as_str(), "turbo" | "small" | "base") {
+            self.whisper_model = "turbo".into();
         }
         self.whisper_language = self.whisper_language.trim().to_lowercase();
         if self.whisper_language.is_empty() {
@@ -440,6 +441,24 @@ mod tests {
         assert_eq!(c.vad_threshold, 0.001);
         assert_eq!(c.hotkey, "ctrl+shift+j");
         assert_eq!(c.llm_timeout_secs, 10);
+    }
+
+    #[test]
+    fn whisper_defaults_to_turbo_and_migrates_tiny() {
+        assert_eq!(Config::default().whisper_model, "turbo");
+        let mut c = Config::default();
+        c.whisper_model = "  ".into();
+        c.normalize_fields();
+        assert_eq!(c.whisper_model, "turbo");
+        c.whisper_model = "tiny".into();
+        c.normalize_fields();
+        assert_eq!(c.whisper_model, "turbo");
+        c.whisper_model = "small".into();
+        c.normalize_fields();
+        assert_eq!(c.whisper_model, "small");
+        c.whisper_model = "tiny-fp32".into();
+        c.normalize_fields();
+        assert_eq!(c.whisper_model, "turbo");
     }
 
     #[test]

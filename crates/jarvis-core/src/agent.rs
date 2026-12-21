@@ -146,6 +146,7 @@ TIENES CONTROL REAL DEL EQUIPO mediante herramientas (funciones). Reglas:
 - Para cualquier acción sobre el equipo (abrir apps, escribir, pulsar teclas, clics, volumen, archivos, web, recordar), LLAMA a la herramienta adecuada. Nunca digas que has hecho algo si no has llamado a la herramienta.
 - Puedes encadenar varias herramientas en varios pasos para tareas complejas (ej.: enfocar ventana → escribir → pulsar Enter). Tras cada resultado, decide el siguiente paso.
 - Si una herramienta falla, lee el error y prueba otra estrategia. No repitas la misma llamada fallida.
+- Si open_app devuelve error, la aplicación NO se ha abierto: dilo con claridad y no afirmes que está abierta.
 - Para hacer clic en algo visible usa click_text (OCR); para leer la pantalla, read_screen; para escribir, type_text; para atajos de teclado, press_key.
 - run_powershell es el último recurso y requiere confirmación del usuario.
 - Cuando pidan recordar algo, usa remember. Si preguntan por algo que podrías saber del usuario, usa recall.

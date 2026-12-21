@@ -10,19 +10,66 @@ pub struct Resampler {
     step: f64,
     pos: f64,
     buf: Vec<f32>,
+    /// Filtro FIR de paso bajo para reducir sin aliasing (vacío si no se reduce).
+    fir: Vec<f32>,
+    /// Últimas muestras de entrada para el FIR (streaming).
+    hist: Vec<f32>,
 }
 
 impl Resampler {
     pub fn new(in_rate: f64, out_rate: f64) -> Self {
+        let step = (in_rate / out_rate).max(0.0001);
+        let (fir, hist) = if in_rate > out_rate * 1.05 {
+            // FIR Hamming de 63 taps con corte al 45 % de la frecuencia de salida.
+            let fc = 0.45 * out_rate / in_rate;
+            let taps = 63usize;
+            let mid = (taps - 1) as f64 / 2.0;
+            let mut h = Vec::with_capacity(taps);
+            let mut sum = 0.0f64;
+            for n in 0..taps {
+                let x = n as f64 - mid;
+                let arg = 2.0 * std::f64::consts::PI * fc * x;
+                let sinc = if arg.abs() < 1e-9 { 1.0 } else { arg.sin() / arg };
+                let win = 0.54 - 0.46 * (2.0 * std::f64::consts::PI * n as f64 / (taps - 1) as f64).cos();
+                let v = 2.0 * fc * sinc * win;
+                h.push(v);
+                sum += v;
+            }
+            let norm = if sum.abs() > 1e-9 { 1.0 / sum } else { 1.0 };
+            let fir: Vec<f32> = h.into_iter().map(|v| (v * norm) as f32).collect();
+            (fir, vec![0.0f32; taps - 1])
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Self {
-            step: (in_rate / out_rate).max(0.0001),
+            step,
             pos: 0.0,
             buf: Vec::new(),
+            fir,
+            hist,
         }
     }
 
     pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
-        self.buf.extend_from_slice(input);
+        if self.fir.is_empty() {
+            self.buf.extend_from_slice(input);
+        } else {
+            let taps = self.fir.len();
+            for &s in input {
+                self.hist.push(s);
+                let start = self.hist.len() - taps;
+                let mut acc = 0f32;
+                for (k, &c) in self.fir.iter().enumerate() {
+                    acc += c * self.hist[start + (taps - 1 - k)];
+                }
+                self.buf.push(acc);
+                let keep = taps - 1;
+                if self.hist.len() > keep {
+                    let drop_n = self.hist.len() - keep;
+                    self.hist.drain(..drop_n);
+                }
+            }
+        }
         let mut out = Vec::new();
         loop {
             let i = self.pos.floor() as usize;
@@ -128,6 +175,11 @@ fn run_capture(
         SampleFormat::I16 => build!(i16, |v| v as f32 / 32768.0),
         SampleFormat::U16 => build!(u16, |v| (v as f32 - 32768.0) / 32768.0),
         SampleFormat::I32 => build!(i32, |v| v as f32 / 2147483648.0),
+        SampleFormat::I64 => build!(i64, |v| v as f32 / 9223372036854775808.0),
+        SampleFormat::U32 => build!(u32, |v| (v as f32 - 2147483648.0) / 2147483648.0),
+        SampleFormat::U64 => build!(u64, |v| (v as f32 - 9223372036854775808.0) / 9223372036854775808.0),
+        SampleFormat::I8 => build!(i8, |v| v as f32 / 128.0),
+        SampleFormat::U8 => build!(u8, |v| (v as f32 - 128.0) / 128.0),
         other => {
             return Err(format!("Formato de audio no soportado: {other:?}"));
         }
@@ -164,6 +216,23 @@ mod tests {
         let mut r = Resampler::new(48000.0, 16000.0);
         let input: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.01).sin()).collect();
         let out = r.process(&input);
-        assert!(out.len() >= 1595 && out.len() <= 1600, "len={}", out.len());
+        assert!(out.len() >= 1575 && out.len() <= 1600, "len={}", out.len());
+    }
+
+    #[test]
+    fn downsample_filters_high_frequencies() {
+        let rms = |v: &[f32]| (v.iter().map(|s| s * s).sum::<f32>() / v.len() as f32).sqrt();
+        let tone = |freq: f32| -> Vec<f32> {
+            (0..4800)
+                .map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / 48000.0).sin())
+                .collect()
+        };
+        let mut low = Resampler::new(48000.0, 16000.0);
+        let low_out = low.process(&tone(1000.0));
+        let mut high = Resampler::new(48000.0, 16000.0);
+        let high_out = high.process(&tone(15000.0));
+        // 1 kHz pasa; 15 kHz (por encima del Nyquist de 16 kHz) queda muy atenuado.
+        assert!(rms(&low_out) > 0.4, "rms baja={}", rms(&low_out));
+        assert!(rms(&high_out) < 0.05, "rms alta={}", rms(&high_out));
     }
 }

@@ -27,6 +27,15 @@ jobs:
       - name: Instalar NSIS
         run: choco install nsis -y --no-progress
 
+      - name: LLVM (libclang para whisper.cpp)
+        shell: pwsh
+        run: |
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path "$llvm\libclang.dll")) {
+            choco install llvm -y --no-progress
+          }
+          "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Compilar y crear el instalador
         shell: pwsh
         run: ./scripts/build-installer.ps1

@@ -17,10 +17,7 @@ serde_json.workspace = true
 tracing.workspace = true
 reqwest.workspace = true
 cpal = "0.18"
-candle-core = "0.11"
-candle-nn = "0.11"
-candle-transformers = "0.11"
-tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+whisper-rs = { version = "0.16", features = ["tracing_backend"] }
 
 [target.'cfg(windows)'.dependencies]
 tts = "0.26"

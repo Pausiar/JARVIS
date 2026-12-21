@@ -1142,23 +1142,18 @@ impl JarvisApp {
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(
                                             &mut draft.whisper_model,
-                                            "tiny".to_string(),
-                                            "tiny — rápido (~42 MB)",
-                                        );
-                                        ui.selectable_value(
-                                            &mut draft.whisper_model,
-                                            "base".to_string(),
-                                            "base — equilibrado (~290 MB)",
+                                            "turbo".to_string(),
+                                            "turbo — recomendado (~574 MB)",
                                         );
                                         ui.selectable_value(
                                             &mut draft.whisper_model,
                                             "small".to_string(),
-                                            "small — preciso (~970 MB)",
+                                            "small — preciso (~190 MB)",
                                         );
                                         ui.selectable_value(
                                             &mut draft.whisper_model,
-                                            "tiny-fp32".to_string(),
-                                            "tiny-fp32 — sin cuantizar",
+                                            "base".to_string(),
+                                            "base — ligero (~60 MB)",
                                         );
                                     });
                                 ui.end_row();
@@ -1367,10 +1362,9 @@ fn provider_label(provider: &str) -> &'static str {
 
 fn whisper_model_label(model: &str) -> &'static str {
     match model {
-        "base" => "base — equilibrado (~290 MB)",
-        "small" => "small — preciso (~970 MB)",
-        "tiny-fp32" | "tiny-safetensors" => "tiny-fp32 — sin cuantizar",
-        _ => "tiny — rápido (~42 MB)",
+        "base" => "base — ligero (~60 MB)",
+        "small" => "small — preciso (~190 MB)",
+        _ => "turbo — recomendado (~574 MB)",
     }
 }
 

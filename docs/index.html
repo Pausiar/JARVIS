@@ -38,7 +38,7 @@
       <a class="btn primary" href="https://github.com/Pausiar/JARVIS/releases/latest">Descargar para Windows</a>
       <a class="btn" href="https://github.com/Pausiar/JARVIS">Código en GitHub</a>
     </div>
-    <p class="meta">v1.1.1 · Windows 10/11 · Rust · Licencia MIT</p>
+    <p class="meta">v1.1.2 · Windows 10/11 · Rust · Licencia MIT</p>
   </section>
 
   <section class="wrap features" aria-label="Características">
@@ -48,7 +48,7 @@
     </article>
     <article class="card">
       <h3>Voz manos libres</h3>
-      <p>Wake word «Jarvis», transcripción local con Whisper en Rust y voz de Windows. Di «Jarvis» o «cállate» para interrumpir.</p>
+      <p>Wake word «Jarvis», transcripción local con Whisper (whisper.cpp) y voz de Windows. Di «Jarvis» o «cállate» para interrumpir.</p>
     </article>
     <article class="card">
       <h3>Agente del PC</h3>
@@ -71,7 +71,7 @@
   <section class="wrap" id="instalacion">
     <h2>Instalación</h2>
     <ol class="steps">
-      <li>Descarga <code>JARVIS-Setup-1.1.1.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
+      <li>Descarga <code>JARVIS-Setup-1.1.2.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
       <li>El asistente instala J.A.R.V.I.S. para tu usuario en <code>%LOCALAPPDATA%\Programs\JARVIS</code>, sin pedir administrador.</li>
       <li>Crea el acceso directo <strong>JARVIS</strong> en el escritorio y en el menú Inicio.</li>
       <li>Abre JARVIS desde el acceso directo.</li>
@@ -79,7 +79,7 @@
     <p>Se desinstala desde <strong>Configuración → Aplicaciones</strong> o el menú Inicio. Al desinstalar puedes conservar o borrar los datos.</p>
     <ul class="facts">
       <li><strong>Datos:</strong> <code>%LOCALAPPDATA%\JARVIS\data</code> (configuración, memoria, modelos y logs).</li>
-      <li><strong>Primer inicio:</strong> descarga el modelo de voz Whisper <code>tiny</code> (~42 MB). Solo necesita internet esa primera vez.</li>
+      <li><strong>Primer inicio:</strong> descarga el modelo de voz Whisper <code>turbo</code> (~574 MB). Solo necesita internet esa primera vez.</li>
       <li><strong>Micrófono:</strong> opcional; sin él puedes escribir las órdenes.</li>
       <li><strong>Requisitos:</strong> Windows 10/11. Para voz, una voz instalada en Windows; para OCR, el paquete de idioma español.</li>
     </ul>
@@ -87,7 +87,7 @@
     <h3>Desde el código</h3>
     <pre><code>cargo build --release
 .\target\release\jarvis.exe</code></pre>
-    <p>Requiere <a href="https://rustup.rs">Rust estable</a> con el enlazador MSVC. También existe <code>run.bat</code> para compilar y abrir la HUD con doble clic. En desarrollo los datos viven en <code>data\</code> dentro del proyecto.</p>
+    <p>Requiere <a href="https://rustup.rs">Rust estable</a> con el enlazador MSVC, y CMake, Ninja y LLVM (libclang) para compilar Whisper. También existe <code>run.bat</code> para compilar y abrir la HUD con doble clic. En desarrollo los datos viven en <code>data\</code> dentro del proyecto.</p>
   </section>
 
   <section class="wrap" id="ia">
@@ -217,7 +217,7 @@ jarvis --help                # ayuda</code></pre>
           <tr><td><code>wake_word_enabled</code></td><td><code>true</code></td><td>Escucha continua con wake word.</td></tr>
           <tr><td><code>mic_enabled</code></td><td><code>true</code></td><td>Abrir el micrófono al arrancar.</td></tr>
           <tr><td><code>vad_threshold</code></td><td><code>0.02</code></td><td>Sensibilidad del detector de voz.</td></tr>
-          <tr><td><code>whisper_model</code></td><td><code>"tiny"</code></td><td><code>tiny</code> (rápido), <code>base</code> o <code>small</code> (más precisos y lentos).</td></tr>
+          <tr><td><code>whisper_model</code></td><td><code>"turbo"</code></td><td><code>turbo</code> (large-v3-turbo, más preciso), <code>small</code> o <code>base</code> (más ligero y rápido).</td></tr>
           <tr><td><code>whisper_language</code></td><td><code>"es"</code></td><td>Idioma de transcripción o <code>"auto"</code>.</td></tr>
           <tr><td><code>tts_enabled</code></td><td><code>true</code></td><td>Respuestas habladas.</td></tr>
           <tr><td><code>tts_rate</code></td><td><code>1.0</code></td><td>Velocidad de voz (0.5 lenta – 1.5 rápida).</td></tr>
@@ -235,7 +235,7 @@ jarvis --help                # ayuda</code></pre>
     <p>Workspace Cargo con tres crates:</p>
     <ul class="facts">
       <li><code>jarvis-core</code>: configuración, cliente LLM (OpenAI-compatible, streaming SSE, fallback), agente, herramientas, atajos locales y memoria SQLite.</li>
-      <li><code>jarvis-voice</code>: captura de micrófono (cpal), VAD, Whisper local (candle) y TTS de Windows (WinRT).</li>
+      <li><code>jarvis-voice</code>: captura de micrófono (cpal), VAD, Whisper local (whisper.cpp) y TTS de Windows (WinRT).</li>
       <li><code>jarvis-app</code>: HUD egui/eframe, backend tokio, wake word/barge-in, streaming a voz, comandos <code>--doctor</code>, <code>--text</code> y <code>--transcribe</code>.</li>
     </ul>
     <pre><code>cargo test --workspace
@@ -256,7 +256,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1<
           <tr><td>«No he podido contactar con el modelo»</td><td>Sin clave en la nube y Ollama apagado. Revisa las claves en <strong>Ajustes</strong> (o en <code>config.json</code>) o arranca Ollama (<code>ollama serve</code> y <code>ollama pull &lt;modelo&gt;</code>).</td></tr>
           <tr><td>NVIDIA NIM devuelve 401/403</td><td>Revisa que <code>nvidia_api_key</code> empiece por <code>nvapi-</code> y que el modelo exista en build.nvidia.com; cámbialo en <code>nvidia_model</code>.</td></tr>
           <tr><td>No me oye o se activa solo</td><td>Ajusta <code>vad_threshold</code> (súbelo con ruido, bájalo si hablas bajo) o usa el botón <strong>Hablar</strong>.</td></tr>
-          <tr><td>La voz tarda</td><td>Usa <code>whisper_model: "tiny"</code> (por defecto). <code>base</code> y <code>small</code> son más precisos pero más lentos.</td></tr>
+          <tr><td>La voz tarda</td><td>Usa <code>whisper_model: "small"</code> (~3 s por orden). <code>turbo</code> (por defecto) es el más preciso pero tarda unos 8 s.</td></tr>
           <tr><td>OCR devuelve error de idioma</td><td>Instala el paquete de idioma español en Windows (Hora e idioma → Idioma y región → Agregar idioma).</td></tr>
           <tr><td>Diagnóstico y logs</td><td>Ejecuta <code>jarvis --doctor</code>. Logs en <code>%LOCALAPPDATA%\JARVIS\data\logs\jarvis.log</code> (desarrollo: <code>data\logs\jarvis.log</code>).</td></tr>
         </tbody>

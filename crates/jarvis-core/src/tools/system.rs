@@ -67,27 +67,365 @@ const APP_ALIASES: &[(&str, &str)] = &[
     ("panel de control", "control"),
     ("intellij", "idea64.exe"),
     ("intellij idea", "idea64.exe"),
+    ("opera", "opera"),
+    ("opera gx", "opera"),
+    ("whatsapp", "whatsapp"),
+    ("telegram", "telegram"),
 ];
 
-pub fn open_app(name: &str) -> Result<String, String> {
-    let key = normalize(name);
-    let target = APP_ALIASES
-        .iter()
-        .find(|(k, _)| *k == key)
-        .map(|(_, v)| *v)
-        .unwrap_or(name.trim());
-    if target.is_empty() {
-        return Err("Nombre de aplicación vacío".into());
+/// Lanza un archivo, acceso directo, comando o protocolo con ShellExecuteW.
+/// Devuelve error si Windows no pudo iniciarlo (no miente con un `spawn` de cmd).
+#[cfg(windows)]
+fn shell_open(target: &str) -> Result<(), String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let verb = HSTRING::from("open");
+    let file = HSTRING::from(target);
+    let h = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = h.0 as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!("Windows no pudo iniciar '{target}' (código {code})"))
     }
-    let mut cmd = Command::new("cmd");
-    cmd.args(["/C", "start", "", target])
+}
+
+#[cfg(not(windows))]
+fn shell_open(target: &str) -> Result<(), String> {
+    Command::new(target)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("No se pudo iniciar '{target}': {e}"))
+}
+
+fn shortcut_ignored(stem: &str) -> bool {
+    const BAD: &[&str] = &[
+        "uninstall",
+        "desinstalar",
+        "readme",
+        "release notes",
+        "notas de la version",
+        "website",
+        "sitio web",
+        "help",
+        "ayuda",
+        "documentation",
+        "documentacion",
+    ];
+    BAD.iter().any(|b| stem.contains(b))
+}
+
+fn start_menu_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for var in ["APPDATA", "ProgramData"] {
+        if let Some(base) = std::env::var_os(var) {
+            let root = PathBuf::from(base)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            if root.is_dir() {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
+fn walk_shortcuts(dir: &PathBuf, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_shortcuts(&path, depth + 1, out);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            let ext = ext.to_lowercase();
+            if matches!(ext.as_str(), "lnk" | "url" | "exe" | "appref-ms") {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// Busca un acceso directo del menú Inicio cuyo nombre coincida con la consulta.
+/// Prefiere coincidencia exacta y, si no, la más corta que la contenga.
+fn find_start_menu_app(roots: &[PathBuf], key: &str) -> Option<PathBuf> {
+    if key.is_empty() {
+        return None;
+    }
+    let mut files = Vec::new();
+    for root in roots {
+        walk_shortcuts(root, 0, &mut files);
+    }
+    let mut best: Option<(u8, usize, PathBuf)> = None;
+    for path in files {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let s = normalize(stem);
+        if s.is_empty() || shortcut_ignored(&s) {
+            continue;
+        }
+        let rank = if s == key {
+            0u8
+        } else if s.starts_with(key) || key.starts_with(&s) {
+            1
+        } else if s.contains(key) {
+            2
+        } else {
+            continue;
+        };
+        let score = (rank, s.len());
+        let better = match &best {
+            None => true,
+            Some((b_rank, b_len, _)) => score < (*b_rank, *b_len),
+        };
+        if better {
+            best = Some((rank, s.len(), path));
+        }
+    }
+    best.map(|(_, _, p)| p)
+}
+
+fn walk_exes(dir: &PathBuf, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_exes(&path, depth + 1, out);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if ext.eq_ignore_ascii_case("exe") {
+                out.push(path);
+            }
+        }
+    }
+}
+
+fn exe_ignored(stem: &str) -> bool {
+    const BAD: &[&str] = &[
+        "unins",
+        "uninstall",
+        "update",
+        "updater",
+        "setup",
+        "install",
+        "crash",
+        "reporter",
+        "helper",
+        "service",
+    ];
+    BAD.iter().any(|b| stem.contains(b))
+}
+
+/// Busca la aplicación instalada en carpetas habituales (Programs, LocalAppData,
+/// Program Files...). Cubre instaladores como Discord (`app-1.x\Discord.exe`).
+fn find_installed_app(key: &str) -> Option<PathBuf> {
+    if key.is_empty() {
+        return None;
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "APPDATA"] {
+        if let Some(base) = std::env::var_os(var) {
+            roots.push(PathBuf::from(base));
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.insert(1, PathBuf::from(local).join("Programs"));
+    }
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let Some(dir_name) = dir.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let dn = normalize(dir_name);
+            if dn.is_empty() {
+                continue;
+            }
+            let relevant = dn == key
+                || dn.contains(key)
+                || (dn.len() >= 3 && key.starts_with(&dn));
+            if !relevant {
+                continue;
+            }
+            let mut exes = Vec::new();
+            walk_exes(&dir, 0, &mut exes);
+            let mut best: Option<(u8, usize, PathBuf)> = None;
+            for exe in exes {
+                let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let s = normalize(stem);
+                if s.is_empty() || exe_ignored(&s) {
+                    continue;
+                }
+                let rank = if s == key {
+                    0u8
+                } else if s.starts_with(key) || key.starts_with(&s) {
+                    1
+                } else {
+                    2
+                };
+                let better = match &best {
+                    None => true,
+                    Some((b_rank, b_len, _)) => (rank, s.len()) < (*b_rank, *b_len),
+                };
+                if better {
+                    best = Some((rank, s.len(), exe));
+                }
+            }
+            if let Some((_, _, p)) = best {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Último recurso: aplicaciones registradas en el menú Inicio (incluye apps de
+/// Microsoft Store) mediante `Get-StartApps`. Devuelve el AppID a lanzar con
+/// `explorer.exe shell:AppsFolder\<AppID>`.
+#[cfg(windows)]
+fn find_start_app_id(key: &str) -> Option<String> {
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress",
+    ])
+    .stdin(Stdio::null())
+    .stderr(Stdio::null());
     quiet(&mut cmd);
-    cmd.spawn()
-        .map_err(|e| format!("No se pudo iniciar '{name}': {e}"))?;
-    Ok(format!("Aplicación iniciada: {name}."))
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let value: Value = serde_json::from_str(text.trim()).ok()?;
+    let items: Vec<&Value> = match &value {
+        Value::Array(a) => a.iter().collect(),
+        Value::Object(_) => vec![&value],
+        _ => return None,
+    };
+    let mut best: Option<(u8, usize, String)> = None;
+    for item in items {
+        let Some(name) = item.get("Name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(id) = item.get("AppID").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let s = normalize(name);
+        if s.is_empty() || id.is_empty() || shortcut_ignored(&s) {
+            continue;
+        }
+        let rank = if s == key {
+            0u8
+        } else if s.starts_with(key) || key.starts_with(&s) {
+            1
+        } else if s.contains(key) {
+            2
+        } else {
+            continue;
+        };
+        let better = match &best {
+            None => true,
+            Some((b_rank, b_len, _)) => (rank, s.len()) < (*b_rank, *b_len),
+        };
+        if better {
+            best = Some((rank, s.len(), id.to_string()));
+        }
+    }
+    best.map(|(_, _, id)| id)
+}
+
+pub fn open_app(name: &str) -> Result<String, String> {
+    let query = name.trim().trim_matches('"');
+    if query.is_empty() {
+        return Err("Nombre de aplicación vacío".into());
+    }
+    let key = normalize(query);
+    let alias = APP_ALIASES
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| *v);
+
+    // 1) Alias conocido (notepad, calc, ms-settings:, chrome...).
+    if let Some(target) = alias {
+        if shell_open(target).is_ok() {
+            return Ok(format!("Aplicación iniciada: {name}."));
+        }
+    }
+
+    // 2) Ruta directa a un ejecutable, acceso directo o carpeta.
+    let direct = PathBuf::from(query);
+    if direct.exists() && shell_open(query).is_ok() {
+        return Ok(format!("Aplicación iniciada: {name}."));
+    }
+
+    // 3) Accesos directos del menú Inicio (Discord, Steam, Spotify, Opera GX...).
+    if let Some(lnk) = find_start_menu_app(&start_menu_roots(), &key) {
+        let path = lnk.to_string_lossy().to_string();
+        if shell_open(&path).is_ok() {
+            return Ok(format!("Aplicación iniciada: {name}."));
+        }
+    }
+
+    // 4) Instalaciones típicas (LocalAppData\Discord\app-1.x\Discord.exe...).
+    if let Some(exe) = find_installed_app(&key) {
+        let path = exe.to_string_lossy().to_string();
+        if shell_open(&path).is_ok() {
+            return Ok(format!("Aplicación iniciada: {name}."));
+        }
+    }
+
+    // 5) Aplicaciones registradas en Inicio, incluidas las de Microsoft Store.
+    #[cfg(windows)]
+    if let Some(app_id) = find_start_app_id(&key) {
+        let mut cmd = Command::new("explorer.exe");
+        cmd.arg(format!("shell:AppsFolder\\{app_id}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        quiet(&mut cmd);
+        if cmd.spawn().is_ok() {
+            return Ok(format!("Aplicación iniciada: {name}."));
+        }
+    }
+
+    Err(format!(
+        "No se encontró la aplicación '{query}'. No se abrió nada. Comprueba el nombre o instálala."
+    ))
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -757,5 +1095,24 @@ mod tests {
     fn encodes_search_queries() {
         assert_eq!(percent_encode("recetas de pasta"), "recetas+de+pasta");
         assert_eq!(percent_encode("a&b"), "a%26b");
+    }
+
+    #[test]
+    fn finds_start_menu_shortcut_by_name() {
+        let dir = std::env::temp_dir().join(format!("jarvis_test_sm_{}", std::process::id()));
+        let sub = dir.join("Discord Inc");
+        std::fs::create_dir_all(&sub).unwrap();
+        let discord = sub.join("Discord.lnk");
+        std::fs::write(&discord, b"x").unwrap();
+        let uninstall = sub.join("Uninstall Discord.lnk");
+        std::fs::write(&uninstall, b"x").unwrap();
+        let opera = dir.join("Navegador Opera GX.lnk");
+        std::fs::write(&opera, b"x").unwrap();
+
+        let roots = vec![dir.clone()];
+        assert_eq!(find_start_menu_app(&roots, "discord"), Some(discord.clone()));
+        assert_eq!(find_start_menu_app(&roots, "opera gx"), Some(opera.clone()));
+        assert_eq!(find_start_menu_app(&roots, "inventada"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

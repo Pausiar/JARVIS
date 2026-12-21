@@ -1,0 +1,5 @@
+# whisper.cpp se compila con CMake. Con el generador Ninja se conservan las
+# opciones de optimización (/O2) en Windows; con Visual Studio, cmake-rs las
+# pisa y la transcripción tarda 20 veces más.
+[env]
+CMAKE_GENERATOR = "Ninja"

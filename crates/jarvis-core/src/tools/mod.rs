@@ -140,7 +140,7 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     // ── Aplicaciones y web ──────────────────────────────────────────
     r.register(
         "open_app",
-        "Abre una aplicación de Windows por su nombre (chrome, edge, firefox, notepad, calculadora, explorador, terminal, spotify, discord, steam, vscode, word, excel, configuración...).",
+        "Abre una aplicación de Windows por su nombre. Busca en el menú Inicio y en las rutas habituales (chrome, edge, firefox, notepad, calculadora, explorador, terminal, spotify, discord, steam, vscode, word, excel, configuración...). Devuelve error si no encuentra la aplicación, sin abrir nada.",
         object(json!({"name": p("string", "Nombre de la aplicación")}), &["name"]),
         false,
         |args| {

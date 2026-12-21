@@ -14,7 +14,7 @@ rápido, con voz manos libres, control real del equipo y memoria persistente.
 | Área | Descripción |
 |---|---|
 | 🧠 **IA con fallback** | Un solo cliente compatible con OpenAI para **Ollama local**, **GitHub Models**, **Google Gemini** y **NVIDIA NIM**. Si un proveedor falla, pasa automáticamente al siguiente. Respuestas en streaming. |
-| 🎙️ **Voz manos libres** | Escucha continua con wake word («Jarvis»). Di «Jarvis, abre Chrome» o bien «Jarvis» y después la orden. Whisper local (candle, 100 % Rust) para transcribir y TTS nativo de Windows para responder. |
+| 🎙️ **Voz manos libres** | Escucha continua con wake word («Jarvis»). Di «Jarvis, abre Chrome» o bien «Jarvis» y después la orden. Whisper local (whisper.cpp, modelos GGML) para transcribir y TTS nativo de Windows para responder. |
 | ⚡ **Atajos instantáneos** | Hora, fecha, saludos, volumen, capturas, bloquear sesión y «recuerda que…» se resuelven sin llamar al LLM (milisegundos). |
 | 🤖 **Agente con control del PC** | El LLM encadena herramientas en varios pasos: abrir apps, enfocar ventanas, teclear, pulsar atajos, clic por OCR, leer pantalla, archivos, portapapeles, volumen, multimedia, web, PowerShell (con confirmación). |
 | 🧠 **Memoria y aprendizaje** | SQLite: historial de conversación y hechos/preferencias del usuario que se inyectan en el prompt. Herramientas `remember`, `recall`, `forget` y orden rápida «recuerda que…». |
@@ -26,7 +26,7 @@ rápido, con voz manos libres, control real del equipo y memoria persistente.
 ## Requisitos
 
 - **Windows 10/11** (las herramientas de sistema, OCR, TTS y wake word usan APIs de Windows).
-- **Rust estable** ([rustup.rs](https://rustup.rs)). Incluye el enlazador MSVC (Visual Studio Build Tools).
+- **Rust estable** ([rustup.rs](https://rustup.rs)). Incluye el enlazador MSVC (Visual Studio Build Tools). Para compilar Whisper (whisper.cpp) hacen falta también **CMake**, **Ninja** y **LLVM** (libclang) en el `PATH` (`LIBCLANG_PATH` si no lo encuentra).
 - **Micrófono** (opcional; sin él se usa el chat escrito).
 - **Voz TTS**: cualquiera instalada en Windows (Configuración → Hora e idioma → Voz). Si tienes una voz en español, mejor.
 - **OCR**: paquete de idioma español instalado en Windows para `read_screen` / `click_text`.
@@ -35,7 +35,7 @@ rápido, con voz manos libres, control real del equipo y memoria persistente.
   - GitHub Models: token en [github.com/settings/tokens](https://github.com/settings/tokens) (modelo por defecto `gpt-4o-mini`).
   - Google Gemini: clave gratis en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (modelo por defecto `gemini-2.5-flash`).
   - NVIDIA NIM: clave gratuita en [build.nvidia.com/settings](https://build.nvidia.com/settings) (variable `NVIDIA_API_KEY`; modelo por defecto `qwen/qwen4-35b-a3b`, con *tool calling*).
-- **Internet solo la primera vez** para descargar el modelo de voz Whisper (`tiny` cuantizado, ~42 MB; `base` ~290 MB; `small` ~970 MB).
+- **Internet solo la primera vez** para descargar el modelo de voz Whisper (`turbo` large-v3-turbo cuantizado, ~574 MB; `small` ~190 MB; `base` ~60 MB).
 
 ---
 
@@ -152,7 +152,7 @@ Con el instalador, usa `%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe` en lugar de `
 | `wake_word_enabled` | `true` | Escucha continua con wake word. |
 | `mic_enabled` | `true` | Abrir el micrófono al arrancar. |
 | `vad_threshold` | `0.02` | Sensibilidad del detector de voz (súbela si hay ruido). |
-| `whisper_model` | `"tiny"` | `tiny` (rápido), `base` (equilibrado), `small` (más preciso), `tiny-fp32`. |
+| `whisper_model` | `"turbo"` | `turbo` (large-v3-turbo, más preciso), `small` o `base` (más ligero y rápido). |
 | `whisper_language` | `"es"` | Idioma de transcripción o `"auto"`. |
 | `tts_enabled` | `true` | Respuestas habladas al arrancar. |
 | `tts_rate` | `1.0` | Velocidad de voz (0.5 lenta – 1.5 rápida). |
@@ -181,7 +181,7 @@ JARVIS (workspace Cargo)
 ├── crates/jarvis-voice         Voz
 │   ├── audio.rs                Captura cpal → 16 kHz mono, nivel para el HUD
 │   ├── vad.rs                  Detector de voz adaptativo por energía
-│   ├── whisper.rs              Whisper en candle (CPU): descarga, carga y transcripción
+│   ├── whisper.rs              Whisper en whisper.cpp (whisper-rs, CPU): descarga, carga y transcripción
 │   └── tts.rs                  TTS Windows (WinRT) en hilo propio + cola de frases
 └── crates/jarvis-app           Binario `jarvis`
     ├── backend.rs              Runtime tokio, comandos, wake word/barge-in, streaming→TTS
@@ -213,7 +213,7 @@ voz/texto → backend → fastpath (instantáneo) ─┐
 - **SQLite con WAL y una sola conexión** compartida, en vez de 26 conexiones repartidas por el código.
 - **Cliente HTTP reutilizable** con timeouts, en vez de `requests` suelto.
 - **Atajos locales** (hora, volumen, captura, memoria simple…) que evitan la llamada al LLM; el resto se resuelve con *tool calling* nativo en vez de etiquetas `[ACTION:{...}]` parseadas con regex.
-- **Voz**: wake word difusa («jarvis/yarvis/harvis/jarbis»), barge-in, TTS por frases durante el streaming, y Whisper en Rust (sin Python ni CTranslate2).
+- **Voz**: wake word difusa («jarvis/yarvis/harvis/jarbis»), barge-in, TTS por frases durante el streaming, y Whisper en whisper.cpp (whisper-rs, sin Python ni CTranslate2).
 - **Seguridad**: sin rutas ni tokens hardcodeados; el prompt es genérico (sin reglas específicas del autor original); `run_powershell` pide confirmación y `data/` está ignorado por git.
 
 ---
@@ -224,10 +224,10 @@ voz/texto → backend → fastpath (instantáneo) ─┐
 - **«No he podido contactar con el modelo»**: sin clave cloud y sin Ollama en marcha. Arranca `ollama serve`, ejecuta `ollama pull <modelo>` o pon tu clave (`nvidia_api_key`, `github_token` o `gemini_api_key`) en `config.json`.
 - **NVIDIA NIM devuelve error HTTP 401/403**: revisa que `nvidia_api_key` empiece por `nvapi-` y que el modelo exista en [build.nvidia.com](https://build.nvidia.com); puedes cambiar el modelo en `nvidia_model`.
 - **El modelo local no usa herramientas**: elige un modelo con *tool calling* (por ejemplo `qwen2.5:7b`, `llama3.1:8b`).
-- **La voz tarda**: cambia `whisper_model` a `tiny` (por defecto) o afina `vad_threshold`.
+- **La voz tarda**: cambia `whisper_model` a `small` (~3 s por orden) o `base`, o afina `vad_threshold`.
 - **No me oye / se activa solo**: ajusta `vad_threshold` (súbelo con ruido ambiente, bájalo si hablas bajo) o usa push-to-talk.
 - **OCR devuelve error de idioma**: instala el paquete de idioma español en Windows (Configuración → Hora e idioma → Idioma y región → Agregar idioma → Español → Voz y reconocimiento de voz / OCR).
-- **Descarga del modelo de voz fallida**: revisa la conexión; los archivos van a `data/models/whisper-*`. Puede copiarlos manualmente desde Hugging Face (`lmz/candle-whisper` para `tiny`; `openai/whisper-base`, `openai/whisper-small`).
+- **Descarga del modelo de voz fallida**: revisa la conexión; los archivos van a `data/models/whisper-*`. Puede copiarlos manualmente desde Hugging Face (`ggerganov/whisper.cpp`: `ggml-large-v3-turbo-q5_0.bin`, `ggml-small-q5_1.bin`, `ggml-base-q5_1.bin`).
 - **Logs**: `data/logs/jarvis.log` (con el instalador: `%LOCALAPPDATA%\JARVIS\data\logs\jarvis.log`).
 
 ---
@@ -236,7 +236,7 @@ voz/texto → backend → fastpath (instantáneo) ─┐
 
 - Las herramientas de control del sistema, OCR y TTS están implementadas para Windows.
 - El instalador es por usuario (no pide administrador) y solo existe para Windows.
-- Whisper corre en CPU (no se usa la GPU); `base`/`small` son más precisos pero notablemente más lentos.
+- Whisper corre en CPU (no se usa la GPU); `turbo` es el más preciso (~8 s por orden) y `small` el más equilibrado (~3 s); `base` es más ligero pero menos preciso.
 - `fetch_url` devuelve texto plano de la página; no ejecuta JavaScript.
 - No incluye calendario, plugins dinámicos ni notificaciones proactivas del proyecto original.
 
