@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>J.A.R.V.I.S. — Asistente personal para Windows en Rust</title>
+  <meta name="description" content="J.A.R.V.I.S.: asistente personal para Windows escrito en Rust. HUD egui, voz manos libres, agente que controla el PC, memoria SQLite e IA local o en la nube.">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap top-inner">
+    <a class="brand" href="#inicio">
+      <img src="icon.png" alt="" width="28" height="28">
+      <span>J.A.R.V.I.S.</span>
+    </a>
+    <nav aria-label="Secciones">
+      <a href="#instalacion">Instalación</a>
+      <a href="#ia">IA</a>
+      <a href="#uso">Uso</a>
+      <a href="#herramientas">Herramientas</a>
+      <a href="#configuracion">Configuración</a>
+      <a href="#desarrollo">Desarrollo</a>
+      <a class="nav-gh" href="https://github.com/Pausiar/JARVIS">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="inicio">
+  <section class="hero wrap">
+    <img class="hero-icon" src="icon.png" alt="Icono de J.A.R.V.I.S." width="132" height="132">
+    <p class="eyebrow">Just A Rather Very Intelligent System</p>
+    <h1>J.A.R.V.I.S.</h1>
+    <p class="lead">Asistente personal para Windows escrito en Rust. HUD propia, voz manos libres, control real del PC y memoria persistente en un solo ejecutable.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/Pausiar/JARVIS/releases/latest">Descargar para Windows</a>
+      <a class="btn" href="https://github.com/Pausiar/JARVIS">Código en GitHub</a>
+    </div>
+    <p class="meta">v1.0.0 · Windows 10/11 · Rust · Licencia MIT</p>
+  </section>
+
+  <section class="wrap features" aria-label="Características">
+    <article class="card">
+      <h3>IA con respaldo automático</h3>
+      <p>NVIDIA NIM, GitHub Models, Google Gemini u Ollama local. Si un proveedor falla, pasa al siguiente. Respuestas en streaming.</p>
+    </article>
+    <article class="card">
+      <h3>Voz manos libres</h3>
+      <p>Wake word «Jarvis», transcripción local con Whisper en Rust y voz de Windows. Di «Jarvis» o «cállate» para interrumpir.</p>
+    </article>
+    <article class="card">
+      <h3>Agente del PC</h3>
+      <p>28 herramientas: abrir apps, ventanas, teclado y atajos, OCR de pantalla, archivos, web, volumen, multimedia y PowerShell con confirmación.</p>
+    </article>
+    <article class="card">
+      <h3>Memoria</h3>
+      <p>SQLite con historial de conversación y hechos del usuario. «Recuerda que…» se guarda al instante, sin llamar al modelo.</p>
+    </article>
+    <article class="card">
+      <h3>Atajos instantáneos</h3>
+      <p>Hora, fecha, saludos, volumen, capturas, bloquear sesión y recordar se resuelven en local en milisegundos.</p>
+    </article>
+    <article class="card">
+      <h3>HUD egui</h3>
+      <p>Reactor animado, nivel de voz, chat con streaming, estado de proveedores, métricas del sistema, ajustes y atajo global Ctrl+Shift+J.</p>
+    </article>
+  </section>
+
+  <section class="wrap" id="instalacion">
+    <h2>Instalación</h2>
+    <ol class="steps">
+      <li>Descarga <code>JARVIS-Setup-1.0.0.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
+      <li>El asistente instala J.A.R.V.I.S. para tu usuario en <code>%LOCALAPPDATA%\Programs\JARVIS</code>, sin pedir administrador.</li>
+      <li>Crea el acceso directo <strong>JARVIS</strong> en el escritorio y en el menú Inicio.</li>
+      <li>Abre JARVIS desde el acceso directo.</li>
+    </ol>
+    <p>Se desinstala desde <strong>Configuración → Aplicaciones</strong> o el menú Inicio. Al desinstalar puedes conservar o borrar los datos.</p>
+    <ul class="facts">
+      <li><strong>Datos:</strong> <code>%LOCALAPPDATA%\JARVIS\data</code> (configuración, memoria, modelos y logs).</li>
+      <li><strong>Primer inicio:</strong> descarga el modelo de voz Whisper <code>tiny</code> (~42 MB). Solo necesita internet esa primera vez.</li>
+      <li><strong>Micrófono:</strong> opcional; sin él puedes escribir las órdenes.</li>
+      <li><strong>Requisitos:</strong> Windows 10/11. Para voz, una voz instalada en Windows; para OCR, el paquete de idioma español.</li>
+    </ul>
+
+    <h3>Desde el código</h3>
+    <pre><code>cargo build --release
+.\target\release\jarvis.exe</code></pre>
+    <p>Requiere <a href="https://rustup.rs">Rust estable</a> con el enlazador MSVC. También existe <code>run.bat</code> para compilar y abrir la HUD con doble clic. En desarrollo los datos viven en <code>data\</code> dentro del proyecto.</p>
+  </section>
+
+  <section class="wrap" id="ia">
+    <h2>Modelo de IA</h2>
+    <p>Edita <code>config.json</code> (app instalada: <code>%LOCALAPPDATA%\JARVIS\data\config.json</code>; desarrollo: <code>data\config.json</code>). Los cambios se aplican al reiniciar.</p>
+    <pre><code>{
+  "cloud_provider": "nvidia",
+  "nvidia_api_key": "nvapi-...",
+  "nvidia_model": "nvidia/nemotron-3.5-bolt-e4b",
+  "brain_mode": "auto"
+}</code></pre>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Proveedor</th><th>Claves de configuración</th><th>Clave API</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>NVIDIA NIM</strong></td>
+            <td><code>cloud_provider: "nvidia"</code>, <code>nvidia_api_key</code>, <code>nvidia_model</code> (por defecto <code>nvidia/nemotron-3.5-bolt-e4b</code>)</td>
+            <td>Gratuita en <a href="https://build.nvidia.com/settings">build.nvidia.com/settings</a> (<code>nvapi-...</code>). Variable: <code>NVIDIA_API_KEY</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>GitHub Models</strong></td>
+            <td><code>cloud_provider: "github"</code>, <code>github_token</code>, <code>github_model</code> (por defecto <code>gpt-4o-mini</code>)</td>
+            <td>Token en <a href="https://github.com/settings/tokens">github.com/settings/tokens</a>. Variable: <code>GITHUB_TOKEN</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>Google Gemini</strong></td>
+            <td><code>cloud_provider: "gemini"</code>, <code>gemini_api_key</code>, <code>gemini_model</code> (por defecto <code>gemini-2.5-flash</code>)</td>
+            <td>Gratuita en <a href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</a>. Variable: <code>GEMINI_API_KEY</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>Ollama local</strong></td>
+            <td><code>ollama_host</code> (<code>http://localhost:11434</code>), <code>ollama_model</code> (<code>qwen2.5:7b</code>)</td>
+            <td>Sin clave. Instala <a href="https://ollama.com">Ollama</a> y ejecuta <code>ollama pull qwen2.5:7b</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p><code>cloud_provider</code> elige el proveedor preferido (<code>github</code>, <code>gemini</code> o <code>nvidia</code>). Los demás con clave quedan como respaldo. Usa un modelo con <em>tool calling</em>; en NVIDIA NIM puedes poner cualquier modelo de <a href="https://build.nvidia.com">build.nvidia.com</a> en <code>nvidia_model</code>.</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th><code>brain_mode</code></th><th>Comportamiento</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>auto</code></td><td>Nube si hay clave; si falla (o no hay clave), Ollama local.</td></tr>
+          <tr><td><code>cloud</code></td><td>Solo proveedores en la nube.</td></tr>
+          <tr><td><code>local</code></td><td>Solo Ollama.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Variables de entorno disponibles: <code>NVIDIA_API_KEY</code>, <code>GITHUB_TOKEN</code>, <code>GEMINI_API_KEY</code>, <code>OLLAMA_HOST</code>, <code>JARVIS_MODE</code> y <code>JARVIS_HOME</code> (carpeta de datos).</p>
+  </section>
+
+  <section class="wrap" id="uso">
+    <h2>Uso</h2>
+    <ul class="facts">
+      <li><strong>Escribir:</strong> barra inferior + Enter o botón <strong>Enviar</strong>.</li>
+      <li><strong>Hablar:</strong> di «Jarvis, abre Chrome» de una vez, o di «Jarvis» y espera a <em>ESCUCHANDO</em>.</li>
+      <li><strong>Push-to-talk:</strong> botón <strong>Hablar</strong> (graba una frase y la envía).</li>
+      <li><strong>Interrumpir:</strong> botón <strong>Detener</strong>, o di «Jarvis», «silencio» o «cállate» mientras habla.</li>
+      <li><strong>Voz ON/OFF:</strong> activa o silencia las respuestas habladas.</li>
+      <li><strong>Atajo global:</strong> <code>Ctrl+Shift+J</code> muestra u oculta la ventana (configurable en <code>hotkey</code>).</li>
+      <li><strong>Confirmaciones:</strong> <code>run_powershell</code> muestra <strong>Permitir / Denegar</strong> antes de ejecutar.</li>
+    </ul>
+    <h3>Ejemplos de órdenes</h3>
+    <ul class="examples">
+      <li>«¿Qué hora es?» · «¿Qué día es hoy?»</li>
+      <li>«Sube el volumen» · «Pon el volumen al 40» · «Silencia»</li>
+      <li>«Haz una captura de pantalla» · «Bloquea el equipo»</li>
+      <li>«Recuerda que me gusta el café solo» · «Olvida que café»</li>
+      <li>«Abre Chrome y busca recetas de pasta»</li>
+      <li>«Enfoca Spotify y pausa la música»</li>
+      <li>«Lee la pantalla y dime qué error aparece» · «Haz clic donde pone Configuración»</li>
+      <li>«Abre la calculadora, escribe 2+2 y pulsa Enter»</li>
+      <li>«Escribe un resumen en <code>notas.txt</code> del escritorio»</li>
+    </ul>
+  </section>
+
+  <section class="wrap" id="herramientas">
+    <h2>Herramientas del agente (28)</h2>
+    <pre class="tools"><code>open_app · open_url · search_web · fetch_url · list_windows · focus_window · window_action
+type_text · press_key · scroll · click_text (OCR) · volume · media
+clipboard_read · clipboard_write · screenshot · read_screen (OCR) · lock_screen
+system_info · file_read · file_write · file_list · file_search · open_path
+remember · recall · forget · run_powershell (pide confirmación)</code></pre>
+  </section>
+
+  <section class="wrap" id="linea-comandos">
+    <h2>Línea de comandos</h2>
+    <pre><code>jarvis                       # HUD gráfica
+jarvis --doctor              # diagnóstico: IA, voz, micrófono, herramientas
+jarvis --text                # chat por consola
+jarvis --transcribe a.wav    # transcribe un WAV con Whisper
+jarvis --help                # ayuda</code></pre>
+    <p>Con el instalador, el ejecutable está en <code>%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe</code>.</p>
+  </section>
+
+  <section class="wrap" id="configuracion">
+    <h2>Configuración (<code>config.json</code>)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Clave</th><th>Por defecto</th><th>Descripción</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>user_name</code></td><td><code>"Señor"</code></td><td>Cómo te llama JARVIS.</td></tr>
+          <tr><td><code>language</code></td><td><code>"es"</code></td><td>Idioma de respuesta y voz.</td></tr>
+          <tr><td><code>brain_mode</code></td><td><code>"auto"</code></td><td><code>auto</code> / <code>local</code> / <code>cloud</code>.</td></tr>
+          <tr><td><code>cloud_provider</code></td><td><code>"github"</code></td><td>Proveedor preferido: <code>github</code>, <code>gemini</code> o <code>nvidia</code>.</td></tr>
+          <tr><td><code>nvidia_api_key</code>, <code>nvidia_model</code></td><td><code>""</code>, <code>"nvidia/nemotron-3.5-bolt-e4b"</code></td><td>Clave y modelo de NVIDIA NIM.</td></tr>
+          <tr><td><code>github_token</code>, <code>github_model</code></td><td><code>""</code>, <code>"gpt-4o-mini"</code></td><td>Token y modelo de GitHub Models.</td></tr>
+          <tr><td><code>gemini_api_key</code>, <code>gemini_model</code></td><td><code>""</code>, <code>"gemini-2.5-flash"</code></td><td>Clave y modelo de Google Gemini.</td></tr>
+          <tr><td><code>ollama_host</code></td><td><code>"http://localhost:11434"</code></td><td>Servidor Ollama.</td></tr>
+          <tr><td><code>ollama_model</code></td><td><code>"qwen2.5:7b"</code></td><td>Modelo local (con <em>tool calling</em>).</td></tr>
+          <tr><td><code>llm_timeout_secs</code></td><td><code>90</code></td><td>Tiempo máximo por petición al modelo.</td></tr>
+          <tr><td><code>max_agent_steps</code></td><td><code>8</code></td><td>Pasos máximos del bucle de herramientas.</td></tr>
+          <tr><td><code>temperature</code></td><td><code>0.4</code></td><td>Creatividad del modelo.</td></tr>
+          <tr><td><code>wake_word</code></td><td><code>"jarvis"</code></td><td>Palabra de activación.</td></tr>
+          <tr><td><code>wake_word_enabled</code></td><td><code>true</code></td><td>Escucha continua con wake word.</td></tr>
+          <tr><td><code>mic_enabled</code></td><td><code>true</code></td><td>Abrir el micrófono al arrancar.</td></tr>
+          <tr><td><code>vad_threshold</code></td><td><code>0.02</code></td><td>Sensibilidad del detector de voz.</td></tr>
+          <tr><td><code>whisper_model</code></td><td><code>"tiny"</code></td><td><code>tiny</code> (rápido), <code>base</code> o <code>small</code> (más precisos y lentos).</td></tr>
+          <tr><td><code>whisper_language</code></td><td><code>"es"</code></td><td>Idioma de transcripción o <code>"auto"</code>.</td></tr>
+          <tr><td><code>tts_enabled</code></td><td><code>true</code></td><td>Respuestas habladas.</td></tr>
+          <tr><td><code>tts_rate</code></td><td><code>1.0</code></td><td>Velocidad de voz (0.5 lenta – 1.5 rápida).</td></tr>
+          <tr><td><code>tts_voice</code></td><td><code>""</code></td><td>Parte del nombre de la voz preferida (vacío = voz del idioma).</td></tr>
+          <tr><td><code>confirm_dangerous</code></td><td><code>true</code></td><td>Pedir confirmación antes de PowerShell.</td></tr>
+          <tr><td><code>always_on_top</code></td><td><code>false</code></td><td>Ventana siempre encima.</td></tr>
+          <tr><td><code>hotkey</code></td><td><code>"ctrl+shift+j"</code></td><td>Atajo global para mostrar u ocultar la HUD.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="wrap" id="desarrollo">
+    <h2>Desarrollo</h2>
+    <p>Workspace Cargo con tres crates:</p>
+    <ul class="facts">
+      <li><code>jarvis-core</code>: configuración, cliente LLM (OpenAI-compatible, streaming SSE, fallback), agente, herramientas, atajos locales y memoria SQLite.</li>
+      <li><code>jarvis-voice</code>: captura de micrófono (cpal), VAD, Whisper local (candle) y TTS de Windows (WinRT).</li>
+      <li><code>jarvis-app</code>: HUD egui/eframe, backend tokio, wake word/barge-in, streaming a voz, comandos <code>--doctor</code>, <code>--text</code> y <code>--transcribe</code>.</li>
+    </ul>
+    <pre><code>cargo test --workspace
+cargo build --release
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1</code></pre>
+    <p>El script del instalador genera <code>dist\JARVIS-Setup-&lt;versión&gt;.exe</code>; si NSIS no está instalado, descarga NSIS 3.13 en <code>target\tools</code>. El workflow <code>.github/workflows/release.yml</code> compila el ejecutable y el instalador en Windows y lo adjunta a la Release al empujar un tag <code>v*</code>.</p>
+    <p>Estructura: <code>installer/jarvis.nsi</code> (instalador NSIS con accesos directos y desinstalador), <code>crates/jarvis-app/build.rs</code> (icono y metadatos de Windows) y <code>docs/</code> (esta web).</p>
+  </section>
+
+  <section class="wrap" id="problemas">
+    <h2>Problemas frecuentes</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Problema</th><th>Solución</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>«No he podido contactar con el modelo»</td><td>Sin clave en la nube y Ollama apagado. Revisa las claves en <code>config.json</code> o arranca Ollama (<code>ollama serve</code> y <code>ollama pull &lt;modelo&gt;</code>).</td></tr>
+          <tr><td>NVIDIA NIM devuelve 401/403</td><td>Revisa que <code>nvidia_api_key</code> empiece por <code>nvapi-</code> y que el modelo exista en build.nvidia.com; cámbialo en <code>nvidia_model</code>.</td></tr>
+          <tr><td>No me oye o se activa solo</td><td>Ajusta <code>vad_threshold</code> (súbelo con ruido, bájalo si hablas bajo) o usa el botón <strong>Hablar</strong>.</td></tr>
+          <tr><td>La voz tarda</td><td>Usa <code>whisper_model: "tiny"</code> (por defecto). <code>base</code> y <code>small</code> son más precisos pero más lentos.</td></tr>
+          <tr><td>OCR devuelve error de idioma</td><td>Instala el paquete de idioma español en Windows (Hora e idioma → Idioma y región → Agregar idioma).</td></tr>
+          <tr><td>Diagnóstico y logs</td><td>Ejecuta <code>jarvis --doctor</code>. Logs en <code>%LOCALAPPDATA%\JARVIS\data\logs\jarvis.log</code> (desarrollo: <code>data\logs\jarvis.log</code>).</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap footer">
+  <p>J.A.R.V.I.S. — Just A Rather Very Intelligent System · Licencia MIT</p>
+  <p>
+    <a href="https://github.com/Pausiar/JARVIS">GitHub</a>
+    <span aria-hidden="true">·</span>
+    <a href="https://github.com/Pausiar/JARVIS/releases">Releases</a>
+    <span aria-hidden="true">·</span>
+    <a href="https://github.com/Pausiar/JARVIS/blob/main/README.md">README</a>
+  </p>
+</footer>
+
+</body>
+</html>

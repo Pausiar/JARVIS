@@ -5,6 +5,8 @@ rápido, con voz manos libres, control real del equipo y memoria persistente.
 
 > "Es un placer asistirle, señor."
 
+**Web:** https://pausiar.github.io/JARVIS/ · **Descargas:** https://github.com/Pausiar/JARVIS/releases
+
 ---
 
 ## Qué hace
@@ -64,6 +66,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
 Genera `dist\JARVIS-Setup-<versión>.exe`. Si NSIS no está instalado, el script descarga NSIS 3.13 en `target\tools`. El workflow `.github/workflows/release.yml` compila el ejecutable y el instalador en Windows y lo adjunta a la Release al empujar un tag `v*` (por ejemplo `v1.0.0`). También puedes adjuntar manualmente el `.exe` de `dist\` a una Release.
+
+La web de documentación está en `docs/` y se publica con GitHub Pages desde la rama `main` (carpeta `/docs`).
 
 ### Primer arranque
 
