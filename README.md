@@ -11,7 +11,7 @@ rápido, con voz manos libres, control real del equipo y memoria persistente.
 
 | Área | Descripción |
 |---|---|
-| 🧠 **IA dual con fallback** | Un solo cliente compatible con OpenAI para **Ollama local**, **GitHub Models** y **Google Gemini**. Si un proveedor falla, pasa automáticamente al siguiente. Respuestas en streaming. |
+| 🧠 **IA con fallback** | Un solo cliente compatible con OpenAI para **Ollama local**, **GitHub Models**, **Google Gemini** y **NVIDIA NIM**. Si un proveedor falla, pasa automáticamente al siguiente. Respuestas en streaming. |
 | 🎙️ **Voz manos libres** | Escucha continua con wake word («Jarvis»). Di «Jarvis, abre Chrome» o bien «Jarvis» y después la orden. Whisper local (candle, 100 % Rust) para transcribir y TTS nativo de Windows para responder. |
 | ⚡ **Atajos instantáneos** | Hora, fecha, saludos, volumen, capturas, bloquear sesión y «recuerda que…» se resuelven sin llamar al LLM (milisegundos). |
 | 🤖 **Agente con control del PC** | El LLM encadena herramientas en varios pasos: abrir apps, enfocar ventanas, teclear, pulsar atajos, clic por OCR, leer pantalla, archivos, portapapeles, volumen, multimedia, web, PowerShell (con confirmación). |
@@ -32,36 +32,55 @@ rápido, con voz manos libres, control real del equipo y memoria persistente.
   - Ollama local: instala [Ollama](https://ollama.com) y ejecuta `ollama pull qwen2.5:7b` (bueno con herramientas). Cualquier modelo con *tool calling* sirve.
   - GitHub Models: token en [github.com/settings/tokens](https://github.com/settings/tokens) (modelo por defecto `gpt-4o-mini`).
   - Google Gemini: clave gratis en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (modelo por defecto `gemini-2.5-flash`).
+  - NVIDIA NIM: clave gratuita en [build.nvidia.com/settings](https://build.nvidia.com/settings) (variable `NVIDIA_API_KEY`; modelo por defecto `nvidia/nemotron-3.5-bolt-e4b`, con *tool calling*).
 - **Internet solo la primera vez** para descargar el modelo de voz Whisper (`tiny` cuantizado, ~42 MB; `base` ~290 MB; `small` ~970 MB).
 
 ---
 
 ## Instalación y arranque
 
-```powershell
-# 1. Compilar (la primera vez tarda unos minutos)
-cargo build --release
+### Instalador (recomendado)
 
-# 2. Arrancar la HUD
+Descarga `JARVIS-Setup-<versión>.exe` desde [Releases](https://github.com/Pausiar/JARVIS/releases) y ejecútalo.
+
+- Instala en `%LOCALAPPDATA%\Programs\JARVIS` (por usuario, sin permisos de administrador).
+- Crea el acceso directo **JARVIS** en el escritorio y en el menú Inicio, con el icono de la app.
+- Aparece en **Configuración → Aplicaciones → Aplicaciones instaladas**; se desinstala desde ahí o desde el menú Inicio.
+- La configuración, la memoria y los modelos descargados se guardan en `%LOCALAPPDATA%\JARVIS\data` y se conservan al desinstalar (el desinstalador pregunta si quieres borrarlos).
+
+### Desde el código
+
+```powershell
+cargo build --release
 .\target\release\jarvis.exe
 ```
 
-O simplemente doble clic en `run.bat` (compila si hace falta y abre la HUD).
+O doble clic en `run.bat` (compila si hace falta y abre la HUD). En desarrollo los datos viven en `data\` dentro del proyecto.
+
+### Crear el instalador
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+Genera `dist\JARVIS-Setup-<versión>.exe`. Si NSIS no está instalado, el script descarga NSIS 3.13 en `target\tools`. El workflow `.github/workflows/release.yml` compila el ejecutable y el instalador en Windows y lo adjunta a la Release al empujar un tag `v*` (por ejemplo `v1.0.0`). También puedes adjuntar manualmente el `.exe` de `dist\` a una Release.
 
 ### Primer arranque
 
-Se crea `data/config.json` con valores por defecto. Para usar IA en la nube, edita ese archivo:
+Se crea `config.json` con valores por defecto (en `data\` durante el desarrollo; en `%LOCALAPPDATA%\JARVIS\data\` con el instalador). Para usar IA en la nube, edita ese archivo:
 
 ```json
 {
+  "cloud_provider": "nvidia",
+  "nvidia_api_key": "nvapi-...",
+  "nvidia_model": "nvidia/nemotron-3.5-bolt-e4b",
   "github_token": "github_pat_...",
   "gemini_api_key": "AIza...",
-  "cloud_provider": "github",
   "brain_mode": "auto"
 }
 ```
 
-También puedes usar variables de entorno: `GITHUB_TOKEN`, `GEMINI_API_KEY`, `OLLAMA_HOST`, `JARVIS_MODE`.
+También puedes usar variables de entorno: `NVIDIA_API_KEY`, `GITHUB_TOKEN`, `GEMINI_API_KEY`, `OLLAMA_HOST`, `JARVIS_MODE`.
 
 - `brain_mode: "auto"` → nube si hay clave; si falla (o no hay clave), Ollama local.
 - `brain_mode: "local"` → solo Ollama.
@@ -74,6 +93,8 @@ También puedes usar variables de entorno: `GITHUB_TOKEN`, `GEMINI_API_KEY`, `OL
 .\target\release\jarvis.exe --text     # chat por consola, sin interfaz
 .\target\release\jarvis.exe --help
 ```
+
+Con el instalador, usa `%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe` en lugar de `.\target\release\jarvis.exe`.
 
 ---
 
@@ -113,10 +134,11 @@ También puedes usar variables de entorno: `GITHUB_TOKEN`, `GEMINI_API_KEY`, `OL
 | `user_name` | `"Señor"` | Cómo te llama JARVIS. |
 | `language` | `"es"` | Idioma de respuesta y voz (`es`, `en`, `ca`, `fr`…). |
 | `brain_mode` | `"auto"` | `auto` / `local` / `cloud`. |
-| `cloud_provider` | `"github"` | Proveedor preferido: `github` o `gemini`. |
-| `github_token`, `gemini_api_key` | `""` | Claves API (mejor aquí o en variables de entorno). |
+| `cloud_provider` | `"github"` | Proveedor preferido: `github`, `gemini` o `nvidia`. |
+| `github_token`, `gemini_api_key`, `nvidia_api_key` | `""` | Claves API (mejor aquí o en variables de entorno). La de NVIDIA empieza por `nvapi-`. |
 | `github_model` | `"gpt-4o-mini"` | Modelo de GitHub Models. |
 | `gemini_model` | `"gemini-2.5-flash"` | Modelo de Gemini. |
+| `nvidia_model` | `"nvidia/nemotron-3.5-bolt-e4b"` | Modelo de NVIDIA NIM (cualquier modelo de build.nvidia.com con *tool calling*). |
 | `ollama_host` | `"http://localhost:11434"` | Servidor Ollama. |
 | `ollama_model` | `"qwen2.5:7b"` | Modelo local (usa uno con soporte de herramientas). |
 | `llm_timeout_secs` | `90` | Tiempo máximo por petición al LLM. |
@@ -135,7 +157,7 @@ También puedes usar variables de entorno: `GITHUB_TOKEN`, `GEMINI_API_KEY`, `OL
 | `always_on_top` | `false` | Ventana siempre encima. |
 | `hotkey` | `"ctrl+shift+j"` | Atajo global para mostrar/ocultar. |
 
-Los cambios en `config.json` se aplican al reiniciar. Los modelos descargados, la memoria (`memory.db`), las capturas y los logs viven en `data/` (ignorado por git).
+Los cambios en `config.json` se aplican al reiniciar. Los modelos descargados, la memoria (`memory.db`), las capturas y los logs viven en `data/` durante el desarrollo (ignorado por git) y en `%LOCALAPPDATA%\JARVIS\data\` con el instalador.
 
 ---
 
@@ -160,7 +182,12 @@ JARVIS (workspace Cargo)
 └── crates/jarvis-app           Binario `jarvis`
     ├── backend.rs              Runtime tokio, comandos, wake word/barge-in, streaming→TTS
     ├── app.rs                  HUD egui: arc reactor, chat, ajustes, hotkey global
-    └── main.rs                 Arranque, --doctor, --text
+    ├── main.rs                 Arranque, --doctor, --text, --transcribe
+    ├── build.rs                Icono y metadatos de Windows incrustados en jarvis.exe
+    └── assets/                 Icono de la app (.ico y RGBA para la ventana)
+installer/jarvis.nsi            Instalador NSIS: accesos directos, desinstalador
+scripts/build-installer.ps1     Compila y empaqueta el instalador en dist/
+.github/workflows/release.yml   Compila y publica el instalador en Releases (tags v*)
 ```
 
 Flujo de una orden:
@@ -177,7 +204,7 @@ voz/texto → backend → fastpath (instantáneo) ─┐
 
 - **Rust de extremo a extremo**: un solo binario, arranque y memoria más ligera que Python + PySide6. Sin `requirements.txt` ni entorno virtual.
 - **Arquitectura en 3 crates** con responsabilidades separadas, en lugar de un orquestador de ~2.000 líneas con copias de seguridad duplicadas en el repositorio.
-- **Un único cliente LLM** (compatible OpenAI) para Ollama, GitHub y Gemini, con streaming SSE y fallback automático; en Python cada proveedor tenía su propia función y el streaming se gestionaba aparte.
+- **Un único cliente LLM** (compatible OpenAI) para Ollama, GitHub, Gemini y NVIDIA NIM, con streaming SSE y fallback automático; en Python cada proveedor tenía su propia función y el streaming se gestionaba aparte.
 - **Menos procesos externos**: volumen, ventanas, bloqueo, OCR y PowerShell se llaman con APIs nativos (WinRT / Win32) en lugar de lanzar PowerShell en cada acción. PowerShell queda solo como herramienta opcional con confirmación.
 - **SQLite con WAL y una sola conexión** compartida, en vez de 26 conexiones repartidas por el código.
 - **Cliente HTTP reutilizable** con timeouts, en vez de `requests` suelto.
@@ -190,19 +217,21 @@ voz/texto → backend → fastpath (instantáneo) ─┐
 ## Solución de problemas
 
 - **`--doctor`** muestra en segundos qué proveedor de IA, voz y micrófono están listos.
-- **«No he podido contactar con el modelo»**: sin clave cloud y sin Ollama en marcha. Arranca `ollama serve`, ejecuta `ollama pull <modelo>` o pon tu clave en `data/config.json`.
+- **«No he podido contactar con el modelo»**: sin clave cloud y sin Ollama en marcha. Arranca `ollama serve`, ejecuta `ollama pull <modelo>` o pon tu clave (`nvidia_api_key`, `github_token` o `gemini_api_key`) en `config.json`.
+- **NVIDIA NIM devuelve error HTTP 401/403**: revisa que `nvidia_api_key` empiece por `nvapi-` y que el modelo exista en [build.nvidia.com](https://build.nvidia.com); puedes cambiar el modelo en `nvidia_model`.
 - **El modelo local no usa herramientas**: elige un modelo con *tool calling* (por ejemplo `qwen2.5:7b`, `llama3.1:8b`).
 - **La voz tarda**: cambia `whisper_model` a `tiny` (por defecto) o afina `vad_threshold`.
 - **No me oye / se activa solo**: ajusta `vad_threshold` (súbelo con ruido ambiente, bájalo si hablas bajo) o usa push-to-talk.
 - **OCR devuelve error de idioma**: instala el paquete de idioma español en Windows (Configuración → Hora e idioma → Idioma y región → Agregar idioma → Español → Voz y reconocimiento de voz / OCR).
 - **Descarga del modelo de voz fallida**: revisa la conexión; los archivos van a `data/models/whisper-*`. Puede copiarlos manualmente desde Hugging Face (`lmz/candle-whisper` para `tiny`; `openai/whisper-base`, `openai/whisper-small`).
-- **Logs**: `data/logs/jarvis.log`.
+- **Logs**: `data/logs/jarvis.log` (con el instalador: `%LOCALAPPDATA%\JARVIS\data\logs\jarvis.log`).
 
 ---
 
 ## Límites conocidos
 
 - Las herramientas de control del sistema, OCR y TTS están implementadas para Windows.
+- El instalador es por usuario (no pide administrador) y solo existe para Windows.
 - Whisper corre en CPU (no se usa la GPU); `base`/`small` son más precisos pero notablemente más lentos.
 - `fetch_url` devuelve texto plano de la página; no ejecuta JavaScript.
 - No incluye calendario, plugins dinámicos ni notificaciones proactivas del proyecto original.

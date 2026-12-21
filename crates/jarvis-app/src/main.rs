@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! J.A.R.V.I.S. — punto de entrada.
 //!
 //! Uso:
@@ -17,8 +18,28 @@ use jarvis_core::tools::build_registry;
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 
+/// En release la app usa el subsistema gráfico (sin ventana de consola).
+/// Para los modos de línea de comandos nos enganchamos a la consola padre.
+#[cfg(windows)]
+fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        attach_parent_console();
+    }
     let paths = Paths::resolve();
     let _ = paths.ensure();
     let cfg = Config::load(&paths);
@@ -61,7 +82,7 @@ fn print_help() {
          --transcribe <wav>  Transcribe un WAV con el modelo de voz configurado.\n\
          --help, -h     Muestra esta ayuda.\n\n\
          Configuración: data/config.json (se crea al primer arranque).\n\
-         Claves API: data/config.json o variables GITHUB_TOKEN / GEMINI_API_KEY.",
+         Claves API: data/config.json o variables GITHUB_TOKEN / GEMINI_API_KEY / NVIDIA_API_KEY.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -369,9 +390,16 @@ fn read_wav_16k(path: &str) -> Result<Vec<f32>, String> {
 
 fn run_gui(cfg: Config, paths: Paths) {
     let channels = start_backend(cfg.clone(), paths);
+    const ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
+    let icon = egui::IconData {
+        rgba: ICON_RGBA.to_vec(),
+        width: 64,
+        height: 64,
+    };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("J.A.R.V.I.S.")
         .with_app_id("jarvis")
+        .with_icon(std::sync::Arc::new(icon))
         .with_inner_size([1100.0, 730.0])
         .with_min_inner_size([880.0, 580.0]);
     if cfg.always_on_top {

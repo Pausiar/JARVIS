@@ -1,5 +1,6 @@
 # Build
 /target/
+/dist/
 
 # Datos locales del usuario (claves, memoria, modelos, logs)
 /data/

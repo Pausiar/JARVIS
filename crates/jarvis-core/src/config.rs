@@ -17,12 +17,15 @@ pub struct Config {
     pub ollama_host: String,
     pub ollama_model: String,
 
-    /// "github" o "gemini"
+    /// "github", "gemini" o "nvidia"
     pub cloud_provider: String,
     pub github_token: String,
     pub github_model: String,
     pub gemini_api_key: String,
     pub gemini_model: String,
+    /// NVIDIA NIM (build.nvidia.com): clave `nvapi-...` y modelo, p. ej. "nvidia/nemotron-3.5-bolt-e4b".
+    pub nvidia_api_key: String,
+    pub nvidia_model: String,
 
     pub llm_timeout_secs: u64,
     pub max_agent_steps: usize,
@@ -65,6 +68,8 @@ impl Default for Config {
             github_model: "gpt-4o-mini".into(),
             gemini_api_key: String::new(),
             gemini_model: "gemini-2.5-flash".into(),
+            nvidia_api_key: String::new(),
+            nvidia_model: "nvidia/nemotron-3.5-bolt-e4b".into(),
             llm_timeout_secs: 90,
             max_agent_steps: 8,
             temperature: 0.4,
@@ -96,12 +101,24 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Resuelve las rutas: `JARVIS_HOME` o el directorio actual.
+    /// Resuelve las rutas:
+    /// - `JARVIS_HOME` si está definido.
+    /// - En builds de desarrollo (`target/debug` o `target/release`): directorio actual.
+    /// - En la app instalada: `%LOCALAPPDATA%\JARVIS`.
     pub fn resolve() -> Self {
-        let base = std::env::var_os("JARVIS_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let base = if let Some(home) = std::env::var_os("JARVIS_HOME") {
+            PathBuf::from(home)
+        } else if is_cargo_target_exe() {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        } else if let Some(dir) = std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+        {
+            PathBuf::from(dir).join("JARVIS")
+        } else {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        };
         let base = base.canonicalize().unwrap_or(base);
+        let base = strip_verbatim_prefix(base);
         let data = base.join("data");
         Self {
             logs: data.join("logs"),
@@ -122,6 +139,41 @@ impl Paths {
     }
 }
 
+/// Quita el prefijo `\\?\` que añade `canonicalize()` en Windows.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(s) = path.to_str() else {
+        return path;
+    };
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+/// `true` si el ejecutable está en `...\target\debug\` o `...\target\release\`.
+fn is_cargo_target_exe() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let parts: Vec<String> = exe
+        .components()
+        .rev()
+        .take(3)
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    // parts = ["jarvis.exe", "release" | "debug", "target"]
+    parts.first().map(|f| f.ends_with(".exe")).unwrap_or(false)
+        && parts
+            .get(1)
+            .map(|d| d == "release" || d == "debug")
+            .unwrap_or(false)
+        && parts.get(2).map(|t| t == "target").unwrap_or(false)
+}
+
+#[derive(Clone, Debug)]
 pub struct CloudCreds {
     pub provider: String,
     pub key: String,
@@ -159,6 +211,8 @@ impl Config {
         // Variables de entorno (tienen prioridad si la config está vacía)
         apply_env(&mut cfg.github_token, "GITHUB_TOKEN");
         apply_env(&mut cfg.gemini_api_key, "GEMINI_API_KEY");
+        apply_env(&mut cfg.nvidia_api_key, "NVIDIA_API_KEY");
+        apply_env(&mut cfg.nvidia_api_key, "NVIDIA_NIM_API_KEY");
         apply_env(&mut cfg.ollama_host, "OLLAMA_HOST");
         if let Ok(v) = std::env::var("JARVIS_MODE") {
             if !v.is_empty() {
@@ -172,6 +226,13 @@ impl Config {
     pub fn normalize_fields(&mut self) {
         self.brain_mode = self.brain_mode.trim().to_lowercase();
         self.cloud_provider = self.cloud_provider.trim().to_lowercase();
+        if self.cloud_provider == "nim" {
+            self.cloud_provider = "nvidia".into();
+        }
+        self.nvidia_model = self.nvidia_model.trim().to_string();
+        if self.nvidia_model.is_empty() {
+            self.nvidia_model = "nvidia/nemotron-3.5-bolt-e4b".into();
+        }
         self.whisper_model = self.whisper_model.trim().to_lowercase();
         if self.llm_timeout_secs < 10 {
             self.llm_timeout_secs = 10;
@@ -193,48 +254,40 @@ impl Config {
         fs::write(path, json)
     }
 
-    /// Credenciales cloud activas, si hay clave configurada.
-    pub fn cloud_creds(&self) -> Option<CloudCreds> {
-        let github = CloudCreds {
-            provider: "github".into(),
-            key: self.github_token.trim().to_string(),
-            model: self.github_model.trim().to_string(),
-        };
-        let gemini = CloudCreds {
-            provider: "gemini".into(),
-            key: self.gemini_api_key.trim().to_string(),
-            model: self.gemini_model.trim().to_string(),
-        };
-        if github.key.is_empty() && gemini.key.is_empty() {
-            return None;
-        }
-        let prefer_gemini = self.cloud_provider == "gemini";
-        let (first, second) = if prefer_gemini {
-            (gemini, github)
-        } else {
-            (github, gemini)
-        };
-        Some(if !first.key.is_empty() { first } else { second })
-    }
-
-    /// Segunda opción cloud (el otro proveedor) si tiene clave.
-    pub fn secondary_cloud_creds(&self) -> Option<CloudCreds> {
-        let first = self.cloud_creds()?;
-        if first.provider == "github" && !self.gemini_api_key.trim().is_empty() {
-            return Some(CloudCreds {
-                provider: "gemini".into(),
-                key: self.gemini_api_key.trim().to_string(),
-                model: self.gemini_model.trim().to_string(),
-            });
-        }
-        if first.provider == "gemini" && !self.github_token.trim().is_empty() {
-            return Some(CloudCreds {
+    /// Credenciales cloud con clave configurada, en orden de preferencia.
+    pub fn cloud_creds_all(&self) -> Vec<CloudCreds> {
+        let all = [
+            CloudCreds {
                 provider: "github".into(),
                 key: self.github_token.trim().to_string(),
                 model: self.github_model.trim().to_string(),
-            });
-        }
-        None
+            },
+            CloudCreds {
+                provider: "gemini".into(),
+                key: self.gemini_api_key.trim().to_string(),
+                model: self.gemini_model.trim().to_string(),
+            },
+            CloudCreds {
+                provider: "nvidia".into(),
+                key: self.nvidia_api_key.trim().to_string(),
+                model: self.nvidia_model.trim().to_string(),
+            },
+        ];
+        let mut out: Vec<CloudCreds> = all.into_iter().filter(|c| !c.key.is_empty()).collect();
+        let prefer = self.cloud_provider.as_str();
+        // El proveedor preferido va primero; el resto conserva su orden.
+        out.sort_by_key(|c| if c.provider == prefer { 0 } else { 1 });
+        out
+    }
+
+    /// Credenciales cloud preferidas, si hay alguna clave configurada.
+    pub fn cloud_creds(&self) -> Option<CloudCreds> {
+        self.cloud_creds_all().into_iter().next()
+    }
+
+    /// Segunda opción cloud (respaldo) si tiene clave.
+    pub fn secondary_cloud_creds(&self) -> Option<CloudCreds> {
+        self.cloud_creds_all().into_iter().nth(1)
     }
 }
 
@@ -273,5 +326,39 @@ mod tests {
         assert_eq!(c.cloud_creds().unwrap().provider, "gemini");
         c.gemini_api_key.clear();
         assert_eq!(c.cloud_creds().unwrap().provider, "github");
+    }
+
+    #[test]
+    fn nvidia_nim_is_supported_as_cloud_provider() {
+        let mut c = Config::default();
+        c.nvidia_api_key = "nvapi-test".into();
+        let creds = c.cloud_creds().unwrap();
+        assert_eq!(creds.provider, "nvidia");
+        assert_eq!(creds.model, "nvidia/nemotron-3.5-bolt-e4b");
+        c.github_token = "gh".into();
+        assert_eq!(c.cloud_creds().unwrap().provider, "github");
+        c.cloud_provider = "nvidia".into();
+        let all = c.cloud_creds_all();
+        assert_eq!(all[0].provider, "nvidia");
+        assert_eq!(all[1].provider, "github");
+        c.nvidia_model = "  ".into();
+        c.normalize_fields();
+        assert_eq!(c.nvidia_model, "nvidia/nemotron-3.5-bolt-e4b");
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\C:\JARVIS")),
+            PathBuf::from(r"C:\JARVIS")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\srv\share")),
+            PathBuf::from(r"\\srv\share")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"C:\JARVIS")),
+            PathBuf::from(r"C:\JARVIS")
+        );
     }
 }

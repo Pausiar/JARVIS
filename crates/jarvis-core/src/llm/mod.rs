@@ -5,6 +5,7 @@
 //! - Ollama local   → `{host}/v1/chat/completions`
 //! - GitHub Models  → `https://models.inference.ai.azure.com/chat/completions`
 //! - Google Gemini  → `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`
+//! - NVIDIA NIM     → `https://integrate.api.nvidia.com/v1/chat/completions` (clave `nvapi-...`)
 
 use crate::config::{CloudCreds, Config};
 use crate::events::ProviderStatus;
@@ -83,6 +84,7 @@ pub enum ProviderKind {
     Ollama,
     Github,
     Gemini,
+    Nvidia,
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +99,7 @@ pub struct Provider {
 const GITHUB_ENDPOINT: &str = "https://models.inference.ai.azure.com/chat/completions";
 const GEMINI_ENDPOINT: &str =
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+const NVIDIA_ENDPOINT: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
 
 fn cloud_provider(creds: CloudCreds) -> Option<Provider> {
     let key = creds.key.trim().to_string();
@@ -115,6 +118,13 @@ fn cloud_provider(creds: CloudCreds) -> Option<Provider> {
             kind: ProviderKind::Gemini,
             label: format!("Gemini · {}", creds.model),
             endpoint: GEMINI_ENDPOINT.to_string(),
+            model: creds.model,
+            api_key: Some(key),
+        }),
+        "nvidia" | "nim" => Some(Provider {
+            kind: ProviderKind::Nvidia,
+            label: format!("NVIDIA NIM · {}", creds.model),
+            endpoint: NVIDIA_ENDPOINT.to_string(),
             model: creds.model,
             api_key: Some(key),
         }),
@@ -137,21 +147,16 @@ pub fn build_providers(cfg: &Config) -> Vec<Provider> {
     let mode = cfg.brain_mode.as_str();
     let mut providers = Vec::new();
     if mode != "local" {
-        if let Some(c) = cloud_provider_opt(cfg.cloud_creds()) {
-            providers.push(c);
-        }
-        if let Some(c) = cloud_provider_opt(cfg.secondary_cloud_creds()) {
-            providers.push(c);
+        for creds in cfg.cloud_creds_all() {
+            if let Some(p) = cloud_provider(creds) {
+                providers.push(p);
+            }
         }
     }
     if mode != "cloud" || providers.is_empty() {
         providers.push(ollama_provider(cfg));
     }
     providers
-}
-
-fn cloud_provider_opt(creds: Option<CloudCreds>) -> Option<Provider> {
-    creds.and_then(cloud_provider)
 }
 
 pub struct Router {
@@ -330,6 +335,7 @@ impl Router {
                 ProviderKind::Ollama => "Local · Ollama".to_string(),
                 ProviderKind::Github => "Nube · GitHub".to_string(),
                 ProviderKind::Gemini => "Nube · Gemini".to_string(),
+                ProviderKind::Nvidia => "Nube · NVIDIA NIM".to_string(),
             };
             match p.kind {
                 ProviderKind::Ollama => {
@@ -374,7 +380,7 @@ impl Router {
                         }),
                     }
                 }
-                ProviderKind::Github | ProviderKind::Gemini => {
+                ProviderKind::Github | ProviderKind::Gemini | ProviderKind::Nvidia => {
                     let has_key = p.api_key.as_deref().map(|k| !k.is_empty()).unwrap_or(false);
                     out.push(ProviderStatus {
                         label,
@@ -634,5 +640,26 @@ mod tests {
         cfg.brain_mode = "cloud".into();
         assert_eq!(build_providers(&cfg).len(), 1);
         assert_eq!(build_providers(&cfg)[0].kind, ProviderKind::Github);
+    }
+
+    #[test]
+    fn nvidia_provider_uses_nim_endpoint() {
+        let mut cfg = Config::default();
+        cfg.nvidia_api_key = "nvapi-test".into();
+        let p = build_providers(&cfg);
+        assert_eq!(p[0].kind, ProviderKind::Nvidia);
+        assert_eq!(
+            p[0].endpoint,
+            "https://integrate.api.nvidia.com/v1/chat/completions"
+        );
+        assert_eq!(p[0].label, "NVIDIA NIM · nvidia/nemotron-3.5-bolt-e4b");
+        assert_eq!(p[0].api_key.as_deref(), Some("nvapi-test"));
+        assert_eq!(p[1].kind, ProviderKind::Ollama);
+
+        cfg.github_token = "gh".into();
+        cfg.cloud_provider = "nvidia".into();
+        cfg.brain_mode = "cloud".into();
+        let kinds: Vec<ProviderKind> = build_providers(&cfg).into_iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, vec![ProviderKind::Nvidia, ProviderKind::Github]);
     }
 }

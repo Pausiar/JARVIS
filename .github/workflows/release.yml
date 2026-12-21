@@ -1,0 +1,45 @@
+name: Release
+
+# Al empujar un tag vX.Y.Z (por ejemplo v1.0.0) se compila el ejecutable,
+# se genera el instalador NSIS y se adjunta a la Release de GitHub.
+# También se puede lanzar a mano desde Actions (sube el instalador como artifact).
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust estable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Caché de Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Instalar NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Compilar y crear el instalador
+        shell: pwsh
+        run: ./scripts/build-installer.ps1
+
+      - name: Subir artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Setup
+          path: dist/JARVIS-Setup-*.exe
+
+      - name: Adjuntar el instalador a la Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/JARVIS-Setup-*.exe
+          generate_release_notes: true

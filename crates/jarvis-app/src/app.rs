@@ -817,8 +817,8 @@ impl JarvisApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "Las claves API se leen de data/config.json (github_token, gemini_api_key)\n\
-                         o de las variables de entorno GITHUB_TOKEN / GEMINI_API_KEY.\n\
+                        "Las claves API se leen de data/config.json (github_token, gemini_api_key, nvidia_api_key)\n\
+                         o de las variables de entorno GITHUB_TOKEN / GEMINI_API_KEY / NVIDIA_API_KEY.\n\
                          Los cambios en config.json se aplican al reiniciar JARVIS.",
                     )
                     .size(11.5)
@@ -922,7 +922,10 @@ fn ai_mode_label(cfg: &Config) -> String {
         "local" => format!("Ollama · {}", cfg.ollama_model),
         "cloud" => format!("{} · {}", cfg.cloud_provider, "nube"),
         _ => {
-            if cfg.github_token.trim().is_empty() && cfg.gemini_api_key.trim().is_empty() {
+            if cfg.github_token.trim().is_empty()
+                && cfg.gemini_api_key.trim().is_empty()
+                && cfg.nvidia_api_key.trim().is_empty()
+            {
                 format!("Ollama · {}", cfg.ollama_model)
             } else {
                 format!("nube + Ollama")
