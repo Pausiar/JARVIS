@@ -18,6 +18,8 @@ tracing.workspace = true
 reqwest.workspace = true
 cpal = "0.18"
 whisper-rs = { version = "0.16", features = ["tracing_backend"] }
+tokio.workspace = true
+supertonic3-tts = { path = "../../vendor/supertonic3-tts" }
 
 [target.'cfg(windows)'.dependencies]
 tts = "0.26"

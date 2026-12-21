@@ -1,7 +1,7 @@
 //! HUD de J.A.R.V.I.S. en egui: arc reactor animado, chat con streaming,
 //! estado del sistema, confirmaciones y ajustes.
 
-use crate::backend::{BackendChannels, Command};
+use crate::backend::{BackendChannels, BackendJoin, Command};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Pos2, RichText,
     ScrollArea, Sense, Stroke, Ui, Vec2,
@@ -107,6 +107,7 @@ pub struct JarvisApp {
     registered_hotkey: Option<HotKey>,
     registered_hotkey_spec: Option<String>,
     visible: bool,
+    backend_join: Option<BackendJoin>,
 }
 
 impl JarvisApp {
@@ -151,6 +152,7 @@ impl JarvisApp {
             wake_enabled: ch.wake_enabled,
             cfg: ch.cfg,
             paths: ch.paths,
+            backend_join: Some(ch.join),
             messages: vec![ChatMsg {
                 role: Role::Assistant,
                 text: greeting,
@@ -1176,6 +1178,23 @@ impl JarvisApp {
                                 ui.checkbox(&mut draft.tts_enabled, "Leer las respuestas en voz alta");
                                 ui.end_row();
 
+                                ui.label("Motor de voz");
+                                egui::ComboBox::from_id_salt("cfg_tts_engine")
+                                    .selected_text(tts_engine_label(&draft.tts_engine))
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.tts_engine,
+                                            "neural".to_string(),
+                                            tts_engine_label("neural"),
+                                        );
+                                        ui.selectable_value(
+                                            &mut draft.tts_engine,
+                                            "system".to_string(),
+                                            tts_engine_label("system"),
+                                        );
+                                    });
+                                ui.end_row();
+
                                 ui.label("Velocidad de voz");
                                 ui.add(
                                     egui::Slider::new(&mut draft.tts_rate, 0.5..=1.5)
@@ -1184,12 +1203,40 @@ impl JarvisApp {
                                 ui.end_row();
 
                                 ui.label("Voz preferida");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut draft.tts_voice)
-                                        .desired_width(360.0)
-                                        .hint_text("Nombre (p. ej. Pablo, Helena); vacío = voz del idioma"),
-                                );
+                                if draft.tts_engine.trim().eq_ignore_ascii_case("system") {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.tts_voice)
+                                            .desired_width(360.0)
+                                            .hint_text("Nombre (p. ej. Pablo, Helena); vacío = voz del idioma"),
+                                    );
+                                } else {
+                                    egui::ComboBox::from_id_salt("cfg_tts_voice")
+                                        .selected_text(neural_voice_label(&draft.tts_voice))
+                                        .show_ui(ui, |ui| {
+                                            for code in [
+                                                "M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5",
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut draft.tts_voice,
+                                                    code.to_string(),
+                                                    neural_voice_label(code),
+                                                );
+                                            }
+                                        });
+                                }
                                 ui.end_row();
+
+                                if !draft.tts_engine.trim().eq_ignore_ascii_case("system") {
+                                    ui.label("");
+                                    ui.label(
+                                        RichText::new(
+                                            "Supertonic 3 (local, más humano). La primera vez descarga ~404 MB.",
+                                        )
+                                        .size(11.0)
+                                        .color(MUTED),
+                                    );
+                                    ui.end_row();
+                                }
                             });
 
                         ui.add_space(6.0);
@@ -1261,6 +1308,9 @@ impl JarvisApp {
 impl Drop for JarvisApp {
     fn drop(&mut self) {
         let _ = self.cmd_tx.send(Command::Shutdown);
+        if let Some(join) = self.backend_join.take() {
+            join.join();
+        }
     }
 }
 
@@ -1357,6 +1407,29 @@ fn provider_label(provider: &str) -> &'static str {
         "gemini" => "Google Gemini",
         "nvidia" => "NVIDIA NIM",
         _ => "GitHub Models",
+    }
+}
+
+fn tts_engine_label(engine: &str) -> &'static str {
+    if engine.trim().eq_ignore_ascii_case("system") {
+        "Sistema — voces de Windows"
+    } else {
+        "Neuronal — Supertonic 3 (recomendado)"
+    }
+}
+
+fn neural_voice_label(code: &str) -> &'static str {
+    match jarvis_voice::normalize_neural_voice(code) {
+        "M1" => "M1 — masculina 1",
+        "M2" => "M2 — masculina 2",
+        "M3" => "M3 — masculina 3 (recomendada)",
+        "M4" => "M4 — masculina 4",
+        "M5" => "M5 — masculina 5",
+        "F1" => "F1 — femenina 1",
+        "F2" => "F2 — femenina 2",
+        "F3" => "F3 — femenina 3",
+        "F4" => "F4 — femenina 4",
+        _ => "F5 — femenina 5",
     }
 }
 

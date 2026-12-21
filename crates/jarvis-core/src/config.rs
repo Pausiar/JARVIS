@@ -46,9 +46,11 @@ pub struct Config {
     pub whisper_language: String,
 
     pub tts_enabled: bool,
+    /// Motor de voz: "neural" (Supertonic 3 local, por defecto) o "system" (voces de Windows).
+    pub tts_engine: String,
     /// Multiplicador de velocidad de la voz (0.5 = lenta, 1.5 = rápida).
     pub tts_rate: f32,
-    /// Parte del nombre de la voz preferida (vacío = elegir una voz del idioma).
+    /// Voz preferida: M1..M5/F1..F5 para el motor neuronal, o parte del nombre para el del sistema.
     pub tts_voice: String,
 
     /// Pedir confirmación antes de ejecutar herramientas peligrosas (PowerShell).
@@ -83,6 +85,7 @@ impl Default for Config {
             whisper_model: "turbo".into(),
             whisper_language: "es".into(),
             tts_enabled: true,
+            tts_engine: "neural".into(),
             tts_rate: 1.0,
             tts_voice: String::new(),
             confirm_dangerous: true,
@@ -301,6 +304,10 @@ impl Config {
         if self.whisper_language.is_empty() {
             self.whisper_language = "es".into();
         }
+        self.tts_engine = self.tts_engine.trim().to_lowercase();
+        if self.tts_engine != "system" {
+            self.tts_engine = "neural".into();
+        }
         self.tts_rate = self.tts_rate.clamp(0.5, 2.0);
         self.tts_voice = self.tts_voice.trim().to_string();
 
@@ -462,6 +469,19 @@ mod tests {
         c.whisper_model = "tiny-fp32".into();
         c.normalize_fields();
         assert_eq!(c.whisper_model, "turbo");
+    }
+
+    #[test]
+    fn tts_engine_defaults_to_neural_and_migrates() {
+        assert_eq!(Config::default().tts_engine, "neural");
+        let mut c: Config = serde_json::from_str(r#"{"tts_enabled": true}"#).unwrap();
+        assert_eq!(c.tts_engine, "neural");
+        c.tts_engine = " SYSTEM ".into();
+        c.normalize_fields();
+        assert_eq!(c.tts_engine, "system");
+        c.tts_engine = "raro".into();
+        c.normalize_fields();
+        assert_eq!(c.tts_engine, "neural");
     }
 
     #[test]

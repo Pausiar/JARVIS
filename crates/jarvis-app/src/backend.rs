@@ -9,7 +9,7 @@ use jarvis_core::llm::Router;
 use jarvis_core::memory::Memory;
 use jarvis_core::text::{normalize, truncate_chars, SentenceSplitter};
 use jarvis_core::tools::build_registry;
-use jarvis_voice::{spawn_capture, spawn_tts, Segmenter, TtsHandle, VadConfig, VadEvent, WhisperEngine};
+use jarvis_voice::{spawn_capture, spawn_tts, Segmenter, TtsHandle, TtsSettings, VadConfig, VadEvent, WhisperEngine};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, RwLock};
@@ -43,6 +43,19 @@ pub struct BackendChannels {
     pub wake_enabled: Arc<AtomicBool>,
     pub cfg: Config,
     pub paths: Paths,
+    /// Hilo del backend; hay que esperarlo al cerrar para liberar antes el motor de voz.
+    pub join: BackendJoin,
+}
+
+pub struct BackendJoin(std::thread::JoinHandle<()>);
+
+impl BackendJoin {
+    /// Espera a que el backend (y con él el TTS) termine de apagarse.
+    pub fn join(self) {
+        if self.0.thread().id() != std::thread::current().id() {
+            let _ = self.0.join();
+        }
+    }
 }
 
 /// Ajustes de voz que el hilo de voz relee en caliente.
@@ -158,7 +171,7 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
     let tts_enabled_for_thread = tts_enabled.clone();
     let wake_enabled_for_thread = wake_enabled.clone();
 
-    std::thread::Builder::new()
+    let backend_thread = std::thread::Builder::new()
         .name("jarvis-backend".into())
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -197,10 +210,15 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                     let ev = events.clone();
                     let st = state_for_thread.clone();
                     let bz = busy.clone();
+                    let ev_status = events.clone();
                     spawn_tts(
-                        cfg.tts_rate,
-                        cfg.tts_voice.clone(),
-                        cfg.language.clone(),
+                        TtsSettings {
+                            engine: cfg.tts_engine.clone(),
+                            rate: cfg.tts_rate,
+                            voice: cfg.tts_voice.clone(),
+                            language: cfg.language.clone(),
+                            models_root: paths.models.clone(),
+                        },
                         Arc::new(move |speaking: bool| {
                             if speaking {
                                 st.store(AssistantState::Speaking.code(), Ordering::SeqCst);
@@ -211,6 +229,10 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                                 st.store(AssistantState::Idle.code(), Ordering::SeqCst);
                                 ev.emit(AppEvent::State(AssistantState::Idle));
                             }
+                        }),
+                        Arc::new(move |msg: String| {
+                            tracing::info!("TTS: {msg}");
+                            ev_status.status(msg);
                         }),
                     )
                 };
@@ -332,6 +354,7 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
         wake_enabled,
         cfg,
         paths,
+        join: BackendJoin(backend_thread),
     }
 }
 
@@ -385,11 +408,13 @@ fn apply_config(core: &Arc<Core>, mut new_cfg: Config) {
         }
     }
     if let Some(t) = &core.tts {
-        t.update(
-            new_cfg.tts_rate,
-            new_cfg.tts_voice.clone(),
-            new_cfg.language.clone(),
-        );
+        t.update(TtsSettings {
+            engine: new_cfg.tts_engine.clone(),
+            rate: new_cfg.tts_rate,
+            voice: new_cfg.tts_voice.clone(),
+            language: new_cfg.language.clone(),
+            models_root: core.paths.models.clone(),
+        });
     }
     if let Ok(mut v) = core.voice.write() {
         *v = VoiceSettings {

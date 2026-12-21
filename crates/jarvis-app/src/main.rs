@@ -167,7 +167,20 @@ fn run_doctor(cfg: &Config, paths: &Paths) {
         }
     );
     println!(
-        "  TTS (voces de Windows): {}",
+        "  Motor TTS configurado: '{}' {}",
+        cfg.tts_engine,
+        if cfg.tts_engine.eq_ignore_ascii_case("system") {
+            "(voces de Windows)"
+        } else {
+            "(Supertonic 3 neuronal local)"
+        }
+    );
+    println!(
+        "  TTS neuronal: {}",
+        jarvis_voice::tts::neural_status(&paths.models)
+    );
+    println!(
+        "  TTS del sistema (voces de Windows): {}",
         if jarvis_voice::tts::engine_available() {
             "disponible"
         } else {
@@ -278,6 +291,7 @@ fn run_text_mode(cfg: Config, paths: Paths) {
         }
     }
     let _ = ch.cmd_tx.send(Command::Shutdown);
+    ch.join.join();
     println!("Hasta pronto, señor.");
 }
 

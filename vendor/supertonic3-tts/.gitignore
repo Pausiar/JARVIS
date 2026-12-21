@@ -1,0 +1,24 @@
+# Rust build artifacts
+/target/
+
+# Model files
+/supertonic3-model/
+*.onnx
+
+# Output
+*.wav
+/results/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Debug
+*.pdb
