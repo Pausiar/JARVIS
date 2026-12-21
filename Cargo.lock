@@ -2253,7 +2253,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jarvis-app"
-version = "1.1.4"
+version = "1.1.5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2273,7 +2273,7 @@ dependencies = [
 
 [[package]]
 name = "jarvis-core"
-version = "1.1.4"
+version = "1.1.5"
 dependencies = [
  "arboard",
  "chrono",
@@ -2294,7 +2294,7 @@ dependencies = [
 
 [[package]]
 name = "jarvis-voice"
-version = "1.1.4"
+version = "1.1.5"
 dependencies = [
  "anyhow",
  "cpal",

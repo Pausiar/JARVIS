@@ -119,7 +119,7 @@ pub fn ensure_neural_model(
     std::fs::create_dir_all(dir.join("voice_styles")).context("crear carpeta de voces")?;
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(20))
-        .user_agent("JARVIS/1.1.4")
+        .user_agent("JARVIS/1.1.5")
         .build()
         .context("cliente HTTP")?;
     for (i, rel) in MODEL_FILES.iter().enumerate() {
