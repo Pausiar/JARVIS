@@ -2,8 +2,8 @@
 
 pub mod files;
 pub mod memory_tools;
-#[cfg(windows)]
 pub mod ocr;
+pub mod platform;
 pub mod shell;
 pub mod system;
 pub mod web;
@@ -134,6 +134,8 @@ fn p(ty: &str, description: &str) -> Value {
 /// Construye el registro con todas las herramientas disponibles.
 pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolRegistry {
     let mut r = ToolRegistry::new();
+    let dirs = Arc::new(platform::known_dirs(paths));
+    let backups = Arc::new(paths.data.join("backups"));
     let paths = Arc::new(paths.clone());
     let cfg = Arc::new(cfg.clone());
 
@@ -178,7 +180,7 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
         false,
         |args| {
             let url = system::arg_str(&args, "url")?;
-            web::fetch_url_text(&url)
+            web::fetch_url_text(&url, &Default::default())
         },
     );
 
@@ -222,8 +224,8 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
         object(json!({"text": p("string", "Texto a escribir")}), &["text"]),
         false,
         |args| {
-            let text = system::arg_str(&args, "text")?;
-            system::type_text(&text)
+            let text = system::arg_raw(&args, "text")?;
+            system::type_text(&text, &|| false)
         },
     );
 
@@ -319,7 +321,7 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
         object(json!({"text": p("string", "Texto a copiar")}), &["text"]),
         false,
         |args| {
-            let text = system::arg_str(&args, "text")?;
+            let text = system::arg_raw(&args, "text")?;
             system::clipboard_write(&text)
         },
     );
@@ -331,9 +333,10 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
         false,
         {
             let paths = paths.clone();
+            let dirs = dirs.clone();
             move |args| {
                 let custom = args.get("path").and_then(|v| v.as_str()).map(|s| s.to_string());
-                system::screenshot(&paths, custom.as_deref())
+                system::screenshot(&paths, &dirs, custom.as_deref())
             }
         },
     );
@@ -369,34 +372,74 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     // ── Archivos ────────────────────────────────────────────────────
     r.register(
         "file_read",
-        "Lee un archivo de texto (código, txt, md, json, csv...).",
+        "Lee un archivo de texto (código, txt, md, json, csv...) por páginas de 4000 caracteres.",
         object(
             json!({
                 "path": p("string", "Ruta del archivo"),
-                "max_chars": p("integer", "Máximo de caracteres a devolver (por defecto 12000)"),
+                "offset": p("integer", "Carácter desde el que leer (por defecto 0)"),
             }),
             &["path"],
         ),
         false,
-        |args| {
-            let path = system::arg_str(&args, "path")?;
-            let max = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(12000) as usize;
-            files::file_read(&path, max)
+        {
+            let dirs = dirs.clone();
+            move |args| {
+                let path = system::arg_str(&args, "path")?;
+                let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                files::file_read(&dirs, &path, offset)
+            }
         },
     );
 
     r.register(
         "file_write",
-        "Crea o sobrescribe un archivo de texto con el contenido indicado.",
+        "Crea o sobrescribe un archivo de texto (si existía, se guarda una copia de seguridad).",
         object(
             json!({"path": p("string", "Ruta del archivo"), "content": p("string", "Contenido a escribir")}),
             &["path", "content"],
         ),
         false,
-        |args| {
-            let path = system::arg_str(&args, "path")?;
-            let content = system::arg_str(&args, "content")?;
-            files::file_write(&path, &content)
+        {
+            let dirs = dirs.clone();
+            let backups = backups.clone();
+            move |args| {
+                let path = system::arg_str(&args, "path")?;
+                let content = system::arg_raw(&args, "content")?;
+                files::file_write(&dirs, &backups, &path, &content)
+            }
+        },
+    );
+
+    r.register(
+        "file_delete",
+        "Envía un archivo o carpeta a la Papelera de reciclaje.",
+        object(json!({"path": p("string", "Ruta a eliminar")}), &["path"]),
+        true,
+        {
+            let dirs = dirs.clone();
+            move |args| {
+                let path = system::arg_str(&args, "path")?;
+                files::file_delete(&dirs, &path)
+            }
+        },
+    );
+
+    r.register(
+        "file_move",
+        "Mueve o renombra un archivo o carpeta. Si el destino es una carpeta existente, lo mete dentro.",
+        object(
+            json!({"from": p("string", "Ruta de origen"), "to": p("string", "Ruta o carpeta de destino")}),
+            &["from", "to"],
+        ),
+        true,
+        {
+            let dirs = dirs.clone();
+            let backups = backups.clone();
+            move |args| {
+                let from = system::arg_str(&args, "from")?;
+                let to = system::arg_str(&args, "to")?;
+                files::file_move(&dirs, &backups, &from, &to)
+            }
         },
     );
 
@@ -405,9 +448,12 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
         "Lista el contenido de una carpeta.",
         object(json!({"path": p("string", "Ruta de la carpeta")}), &["path"]),
         false,
-        |args| {
-            let path = system::arg_str(&args, "path")?;
-            files::file_list(&path)
+        {
+            let dirs = dirs.clone();
+            move |args| {
+                let path = system::arg_str(&args, "path")?;
+                files::file_list(&dirs, &path)
+            }
         },
     );
 
@@ -419,10 +465,13 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
             &["name"],
         ),
         false,
-        |args| {
-            let name = system::arg_str(&args, "name")?;
-            let base = args.get("path").and_then(|v| v.as_str()).map(|s| s.to_string());
-            files::file_search(&name, base.as_deref())
+        {
+            let dirs = dirs.clone();
+            move |args| {
+                let name = system::arg_str(&args, "name")?;
+                let base = args.get("path").and_then(|v| v.as_str()).map(|s| s.to_string());
+                files::file_search(&dirs, &name, base.as_deref())
+            }
         },
     );
 
@@ -431,9 +480,12 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
         "Abre un archivo o carpeta con la aplicación predeterminada de Windows.",
         object(json!({"path": p("string", "Ruta de archivo o carpeta")}), &["path"]),
         false,
-        |args| {
-            let path = system::arg_str(&args, "path")?;
-            files::open_path(&path)
+        {
+            let dirs = dirs.clone();
+            move |args| {
+                let path = system::arg_str(&args, "path")?;
+                files::open_path(&dirs, &path)
+            }
         },
     );
 
@@ -486,9 +538,12 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
         "Ejecuta un comando de PowerShell en el equipo. Úsala solo cuando ninguna otra herramienta sirva. El usuario debe confirmarlo.",
         object(json!({"command": p("string", "Comando de PowerShell")}), &["command"]),
         true,
-        |args| {
-            let command = system::arg_str(&args, "command")?;
-            shell::run_powershell(&command)
+        {
+            let dirs = dirs.clone();
+            move |args| {
+                let command = system::arg_str(&args, "command")?;
+                shell::run_powershell(&command, &dirs, &|| false)
+            }
         },
     );
 

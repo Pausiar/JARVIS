@@ -1,11 +1,13 @@
 //! Herramientas de control del sistema: apps, ventanas, volumen, teclado,
 //! ratón, portapapeles, capturas, OCR y métricas.
 
+use super::platform;
 use crate::config::Paths;
 use crate::text::{normalize, truncate_chars};
+use super::ocr::OcrLine;
+use jarvis_safety::{ClickTarget, KnownDirs};
 use serde_json::Value;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
 
 pub fn arg_str(args: &Value, key: &str) -> Result<String, String> {
     args.get(key)
@@ -15,16 +17,12 @@ pub fn arg_str(args: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("Falta el parámetro '{key}'"))
 }
 
-#[cfg(windows)]
-fn quiet(cmd: &mut Command) -> &mut Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW)
-}
-
-#[cfg(not(windows))]
-fn quiet(cmd: &mut Command) -> &mut Command {
-    cmd
+/// Contenido a escribir o copiar: sin recortar y admitiendo vacío.
+pub fn arg_raw(args: &Value, key: &str) -> Result<String, String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("Falta el parámetro '{key}'"))
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -73,16 +71,18 @@ const APP_ALIASES: &[(&str, &str)] = &[
     ("telegram", "telegram"),
 ];
 
-/// Lanza un archivo, acceso directo, comando o protocolo con ShellExecuteW.
-/// Devuelve error si Windows no pudo iniciarlo (no miente con un `spawn` de cmd).
+/// Abre un archivo, acceso directo o URL con ShellExecuteW: el destino nunca
+/// pasa por un intérprete de comandos.
 #[cfg(windows)]
 fn shell_open(target: &str) -> Result<(), String> {
     use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let verb = HSTRING::from("open");
     let file = HSTRING::from(target);
     let h = unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         ShellExecuteW(
             None,
             PCWSTR(verb.as_ptr()),
@@ -102,13 +102,11 @@ fn shell_open(target: &str) -> Result<(), String> {
 
 #[cfg(not(windows))]
 fn shell_open(target: &str) -> Result<(), String> {
-    Command::new(target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    std::process::Command::new("xdg-open")
+        .arg(target)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("No se pudo iniciar '{target}': {e}"))
+        .map_err(|e| format!("No se pudo abrir '{target}': {e}"))
 }
 
 fn shortcut_ignored(stem: &str) -> bool {
@@ -186,7 +184,7 @@ fn find_start_menu_app(roots: &[PathBuf], key: &str) -> Option<PathBuf> {
         }
         let rank = if s == key {
             0u8
-        } else if s.starts_with(key) || key.starts_with(&s) {
+        } else if s.starts_with(key) || (s.len() >= 4 && key.starts_with(&s)) {
             1
         } else if s.contains(key) {
             2
@@ -240,25 +238,31 @@ fn exe_ignored(stem: &str) -> bool {
     BAD.iter().any(|b| stem.contains(b))
 }
 
-/// Busca la aplicación instalada en carpetas habituales (Programs, LocalAppData,
-/// Program Files...). Cubre instaladores como Discord (`app-1.x\Discord.exe`).
-fn find_installed_app(key: &str) -> Option<PathBuf> {
+/// El ejecutable debe llamarse como lo pedido: no vale cualquier `.exe` que
+/// esté en una carpeta que coincida.
+fn exe_rank(stem: &str, key: &str) -> Option<u8> {
+    let compact = |s: &str| s.replace([' ', '-', '_'], "");
+    let (s, k) = (compact(stem), compact(key));
+    if s.is_empty() || k.is_empty() {
+        None
+    } else if s == k {
+        Some(0)
+    } else if (k.len() >= 3 && s.starts_with(&k)) || (s.len() >= 4 && k.starts_with(&s)) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn find_exe_in(roots: &[PathBuf], key: &str) -> Option<PathBuf> {
     if key.is_empty() {
         return None;
     }
-    let mut roots: Vec<PathBuf> = Vec::new();
-    for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "APPDATA"] {
-        if let Some(base) = std::env::var_os(var) {
-            roots.push(PathBuf::from(base));
-        }
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        roots.insert(1, PathBuf::from(local).join("Programs"));
-    }
     for root in roots {
-        let Ok(entries) = std::fs::read_dir(&root) else {
+        let Ok(entries) = std::fs::read_dir(root) else {
             continue;
         };
+        let mut best: Option<(u8, usize, PathBuf)> = None;
         for entry in entries.flatten() {
             let dir = entry.path();
             if !dir.is_dir() {
@@ -268,65 +272,72 @@ fn find_installed_app(key: &str) -> Option<PathBuf> {
                 continue;
             };
             let dn = normalize(dir_name);
-            if dn.is_empty() {
-                continue;
-            }
-            let relevant = dn == key
-                || dn.contains(key)
-                || (dn.len() >= 3 && key.starts_with(&dn));
+            let relevant = !dn.is_empty()
+                && (dn.contains(key) || (dn.len() >= 3 && key.starts_with(&dn)));
             if !relevant {
                 continue;
             }
             let mut exes = Vec::new();
             walk_exes(&dir, 0, &mut exes);
-            let mut best: Option<(u8, usize, PathBuf)> = None;
             for exe in exes {
                 let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };
                 let s = normalize(stem);
-                if s.is_empty() || exe_ignored(&s) {
+                if exe_ignored(&s) {
                     continue;
                 }
-                let rank = if s == key {
-                    0u8
-                } else if s.starts_with(key) || key.starts_with(&s) {
-                    1
-                } else {
-                    2
+                let Some(rank) = exe_rank(&s, key) else {
+                    continue;
                 };
-                let better = match &best {
-                    None => true,
-                    Some((b_rank, b_len, _)) => (rank, s.len()) < (*b_rank, *b_len),
-                };
-                if better {
+                if best
+                    .as_ref()
+                    .is_none_or(|(r, l, _)| (rank, s.len()) < (*r, *l))
+                {
                     best = Some((rank, s.len(), exe));
                 }
             }
-            if let Some((_, _, p)) = best {
-                return Some(p);
-            }
+        }
+        if let Some((_, _, p)) = best {
+            return Some(p);
         }
     }
     None
 }
 
+/// Busca la aplicación instalada en carpetas habituales (Programs, LocalAppData,
+/// Program Files...). Cubre instaladores como Discord (`app-1.x\Discord.exe`).
+fn find_installed_app(key: &str) -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in [
+        "LOCALAPPDATA",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "APPDATA",
+    ] {
+        if let Some(base) = std::env::var_os(var) {
+            roots.push(PathBuf::from(base));
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.insert(1, PathBuf::from(local).join("Programs"));
+    }
+    find_exe_in(&roots, key)
+}
+
 /// Último recurso: aplicaciones registradas en el menú Inicio (incluye apps de
-/// Microsoft Store) mediante `Get-StartApps`. Devuelve el AppID a lanzar con
-/// `explorer.exe shell:AppsFolder\<AppID>`.
+/// Microsoft Store) mediante `Get-StartApps`. Devuelve nombre y AppID.
 #[cfg(windows)]
-fn find_start_app_id(key: &str) -> Option<String> {
-    let mut cmd = Command::new("powershell");
+fn find_start_app_id(key: &str) -> Option<(String, String)> {
+    let mut cmd = std::process::Command::new(super::shell::powershell_exe());
     cmd.args([
         "-NoProfile",
         "-NonInteractive",
         "-Command",
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress",
-    ])
-    .stdin(Stdio::null())
-    .stderr(Stdio::null());
-    quiet(&mut cmd);
-    let out = cmd.output().ok()?;
+    ]);
+    let out = super::shell::run_with_timeout(cmd, std::time::Duration::from_secs(10), &|| false)
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -337,7 +348,7 @@ fn find_start_app_id(key: &str) -> Option<String> {
         Value::Object(_) => vec![&value],
         _ => return None,
     };
-    let mut best: Option<(u8, usize, String)> = None;
+    let mut best: Option<(u8, usize, String, String)> = None;
     for item in items {
         let Some(name) = item.get("Name").and_then(|v| v.as_str()) else {
             continue;
@@ -351,25 +362,143 @@ fn find_start_app_id(key: &str) -> Option<String> {
         }
         let rank = if s == key {
             0u8
-        } else if s.starts_with(key) || key.starts_with(&s) {
+        } else if s.starts_with(key) || (s.len() >= 4 && key.starts_with(&s)) {
             1
         } else if s.contains(key) {
             2
         } else {
             continue;
         };
-        let better = match &best {
-            None => true,
-            Some((b_rank, b_len, _)) => (rank, s.len()) < (*b_rank, *b_len),
-        };
-        if better {
-            best = Some((rank, s.len(), id.to_string()));
+        if best
+            .as_ref()
+            .is_none_or(|b| (rank, s.len()) < (b.0, b.1))
+        {
+            best = Some((rank, s.len(), name.to_string(), id.to_string()));
         }
     }
-    best.map(|(_, _, id)| id)
+    best.map(|(_, _, name, id)| (name, id))
 }
 
-pub fn open_app(name: &str) -> Result<String, String> {
+/// Ejecutable registrado en `App Paths`, en la carpeta de Windows o en el `PATH`.
+#[cfg(windows)]
+fn find_executable(command: &str) -> Option<PathBuf> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
+    let file = if command.ends_with(".exe") {
+        command.to_string()
+    } else {
+        format!("{command}.exe")
+    };
+    let key = HSTRING::from(format!(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{file}"
+    ));
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut buf = [0u16; 1024];
+        let mut size = (buf.len() * 2) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                hive,
+                &key,
+                None,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        if status.is_ok() {
+            let len = (size as usize / 2).saturating_sub(1);
+            let value = String::from_utf16_lossy(&buf[..len]);
+            let path = PathBuf::from(value.trim_matches('"'));
+            if path.is_absolute() && path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let mut folders: Vec<PathBuf> = root
+        .iter()
+        .flat_map(|r| [r.join("System32"), r.clone()])
+        .collect();
+    if let Some(path) = std::env::var_os("PATH") {
+        folders.extend(std::env::split_paths(&path).filter(|p| p.is_absolute()));
+    }
+    folders
+        .into_iter()
+        .map(|d| d.join(&file))
+        // Los alias de la Store son enlaces que `is_file` no puede seguir.
+        .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir()))
+}
+
+#[cfg(not(windows))]
+fn find_executable(_command: &str) -> Option<PathBuf> {
+    None
+}
+
+/// Programa al que apunta un acceso directo `.lnk`.
+#[cfg(windows)]
+fn shortcut_target(lnk: &Path) -> Option<String> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>()
+            .ok()?
+            .Load(&HSTRING::from(lnk.as_os_str()), STGM_READ)
+            .ok()?;
+        let mut buf = [0u16; 1024];
+        let mut data = WIN32_FIND_DATAW::default();
+        link.GetPath(&mut buf, &mut data, 0).ok()?;
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        (len > 0).then(|| String::from_utf16_lossy(&buf[..len]))
+    }
+}
+
+#[cfg(not(windows))]
+fn shortcut_target(_lnk: &Path) -> Option<String> {
+    None
+}
+
+/// Aplicación ya localizada, antes de abrirla.
+#[derive(Clone, Debug)]
+pub struct AppTarget {
+    /// Nombre pedido.
+    pub name: String,
+    /// Lo que se abrirá (ruta, URI o `shell:AppsFolder\...`).
+    pub target: String,
+    /// Lo que debe juzgar la política: el programa tras un acceso directo, la
+    /// ruta real o el nombre visible de una app de la Store.
+    pub resolved: String,
+}
+
+impl AppTarget {
+    fn file(name: &str, path: &Path) -> Self {
+        let target = path.display().to_string();
+        let is_lnk = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        let resolved = is_lnk
+            .then(|| shortcut_target(path))
+            .flatten()
+            .unwrap_or_else(|| target.clone());
+        Self {
+            name: name.to_string(),
+            target,
+            resolved,
+        }
+    }
+}
+
+/// Localiza una aplicación sin abrir nada.
+pub fn resolve_app(name: &str) -> Result<AppTarget, String> {
     let query = name.trim().trim_matches('"');
     if query.is_empty() {
         return Err("Nombre de aplicación vacío".into());
@@ -380,47 +509,41 @@ pub fn open_app(name: &str) -> Result<String, String> {
         .find(|(k, _)| *k == key)
         .map(|(_, v)| *v);
 
-    // 1) Alias conocido (notepad, calc, ms-settings:, chrome...).
-    if let Some(target) = alias {
-        if shell_open(target).is_ok() {
-            return Ok(format!("Aplicación iniciada: {name}."));
-        }
+    if let Some(uri) = alias.filter(|a| a.ends_with(':')) {
+        return Ok(AppTarget {
+            name: query.to_string(),
+            target: uri.to_string(),
+            resolved: uri.to_string(),
+        });
     }
 
-    // 2) Ruta directa a un ejecutable, acceso directo o carpeta.
+    // Ruta directa: solo absoluta y local.
     let direct = PathBuf::from(query);
-    if direct.exists() && shell_open(query).is_ok() {
-        return Ok(format!("Aplicación iniciada: {name}."));
+    if direct.is_absolute() && !query.starts_with(r"\\") && direct.exists() {
+        let real = platform_real(&direct);
+        return Ok(AppTarget::file(query, &real));
     }
 
-    // 3) Accesos directos del menú Inicio (Discord, Steam, Spotify, Opera GX...).
-    if let Some(lnk) = find_start_menu_app(&start_menu_roots(), &key) {
-        let path = lnk.to_string_lossy().to_string();
-        if shell_open(&path).is_ok() {
-            return Ok(format!("Aplicación iniciada: {name}."));
-        }
+    if let Some(exe) = alias.and_then(find_executable) {
+        return Ok(AppTarget::file(query, &exe));
     }
 
-    // 4) Instalaciones típicas (LocalAppData\Discord\app-1.x\Discord.exe...).
-    if let Some(exe) = find_installed_app(&key) {
-        let path = exe.to_string_lossy().to_string();
-        if shell_open(&path).is_ok() {
-            return Ok(format!("Aplicación iniciada: {name}."));
-        }
+    let stem = alias.map(|a| a.trim_end_matches(".exe"));
+    let keys: Vec<&str> = std::iter::once(key.as_str()).chain(stem).collect();
+    let roots = start_menu_roots();
+    if let Some(lnk) = keys.iter().find_map(|k| find_start_menu_app(&roots, k)) {
+        return Ok(AppTarget::file(query, &lnk));
     }
-
-    // 5) Aplicaciones registradas en Inicio, incluidas las de Microsoft Store.
+    if let Some(exe) = keys.iter().find_map(|k| find_installed_app(k)) {
+        return Ok(AppTarget::file(query, &exe));
+    }
     #[cfg(windows)]
-    if let Some(app_id) = find_start_app_id(&key) {
-        let mut cmd = Command::new("explorer.exe");
-        cmd.arg(format!("shell:AppsFolder\\{app_id}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        quiet(&mut cmd);
-        if cmd.spawn().is_ok() {
-            return Ok(format!("Aplicación iniciada: {name}."));
-        }
+    if let Some((display, id)) = find_start_app_id(&key) {
+        return Ok(AppTarget {
+            name: query.to_string(),
+            target: format!(r"shell:AppsFolder\{id}"),
+            resolved: display,
+        });
     }
 
     Err(format!(
@@ -428,60 +551,50 @@ pub fn open_app(name: &str) -> Result<String, String> {
     ))
 }
 
+fn platform_real(path: &Path) -> PathBuf {
+    let facts = platform::path_facts(&path.display().to_string(), &KnownDirs::default());
+    facts.real.map(PathBuf::from).unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Abre la aplicación y espera hasta 5 s a que aparezca una ventana.
+pub fn launch(app: &AppTarget) -> Result<String, String> {
+    let before = platform::foreground().map(|w| w.hwnd);
+    shell_open(&app.target)?;
+    if cfg!(not(windows)) {
+        return Ok(format!("Aplicación iniciada: {}.", app.name));
+    }
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Some(w) = platform::foreground() {
+            if !w.is_self && Some(w.hwnd) != before && !w.title.is_empty() {
+                return Ok(format!(
+                    "Aplicación iniciada: {}. Ventana activa: {} ({}).",
+                    app.name, w.title, w.process
+                ));
+            }
+        }
+    }
+    Ok(format!(
+        "Se ha pedido abrir {}, pero en 5 s no ha aparecido ninguna ventana nueva en primer plano. Compruébalo antes de escribir.",
+        app.name
+    ))
+}
+
+pub fn open_app(name: &str) -> Result<String, String> {
+    launch(&resolve_app(name)?)
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // Ventanas (Windows)
 // ─────────────────────────────────────────────────────────────────────
 
 #[cfg(windows)]
-struct WinInfo {
-    hwnd: windows::Win32::Foundation::HWND,
-    title: String,
-    minimized: bool,
-}
-
-#[cfg(windows)]
-fn enumerate_windows() -> Vec<WinInfo> {
-    use windows::core::BOOL;
-    use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible,
-    };
-
-    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let list = &mut *(lparam.0 as *mut Vec<WinInfo>);
-        if IsWindowVisible(hwnd).as_bool() {
-            let len = GetWindowTextLengthW(hwnd);
-            if len > 0 {
-                let mut buf = vec![0u16; (len + 1) as usize];
-                let n = GetWindowTextW(hwnd, &mut buf);
-                if n > 0 {
-                    let title = String::from_utf16_lossy(&buf[..n as usize]);
-                    if !title.trim().is_empty() {
-                        list.push(WinInfo {
-                            hwnd,
-                            title,
-                            minimized: IsIconic(hwnd).as_bool(),
-                        });
-                    }
-                }
-            }
-        }
-        BOOL(1)
-    }
-
-    let mut list: Vec<WinInfo> = Vec::new();
-    unsafe {
-        let _ = EnumWindows(
-            Some(callback),
-            LPARAM(&mut list as *mut Vec<WinInfo> as isize),
-        );
-    }
-    list
-}
-
-#[cfg(windows)]
 pub fn list_windows_text() -> Result<String, String> {
-    let wins = enumerate_windows();
+    let wins: Vec<_> = platform::top_windows()
+        .into_iter()
+        .filter(|w| !w.own)
+        .collect();
     if wins.is_empty() {
         return Ok("No hay ventanas visibles.".into());
     }
@@ -503,14 +616,12 @@ pub fn list_windows_text() -> Result<String, String> {
 
 #[cfg(windows)]
 pub fn focus_window(query: &str) -> Result<String, String> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST,
-        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
-    };
-
-    let wins = enumerate_windows();
+    let wins: Vec<_> = platform::top_windows()
+        .into_iter()
+        .filter(|w| !w.own)
+        .collect();
     let q = normalize(query);
-    let terms: Vec<String> = q.split_whitespace().map(|s| s.to_string()).collect();
+    let terms: Vec<&str> = q.split_whitespace().collect();
     if terms.is_empty() {
         return Err("Título de ventana vacío".into());
     }
@@ -518,46 +629,20 @@ pub fn focus_window(query: &str) -> Result<String, String> {
         .iter()
         .filter(|w| {
             let t = normalize(&w.title);
-            terms.iter().all(|term| t.contains(term.as_str()))
+            terms.iter().all(|term| t.contains(term))
         })
         .min_by_key(|w| w.title.len());
 
     let Some(w) = found else {
-        let sample: Vec<String> = wins.iter().take(15).map(|w| w.title.clone()).collect();
+        let sample: Vec<&str> = wins.iter().take(15).map(|w| w.title.as_str()).collect();
         return Err(format!(
             "No se encontró ninguna ventana que coincida con '{}'. Ventanas abiertas: {}",
             query,
             truncate_chars(&sample.join(" | "), 600)
         ));
     };
-
-    unsafe {
-        if w.minimized {
-            let _ = ShowWindow(w.hwnd, SW_RESTORE);
-        }
-        let _ = ShowWindow(w.hwnd, SW_SHOW);
-        // Truco del topmost para que Windows permita robar el foco.
-        let _ = SetWindowPos(
-            w.hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
-        let _ = SetWindowPos(
-            w.hwnd,
-            Some(HWND_NOTOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
-        let _ = BringWindowToTop(w.hwnd);
-        let _ = SetForegroundWindow(w.hwnd);
-    }
+    platform::restore_window(w.hwnd)
+        .map_err(|e| format!("No se pudo enfocar '{}': {e}", w.title))?;
     Ok(format!("Ventana enfocada: {}.", w.title))
 }
 
@@ -568,23 +653,21 @@ pub fn focus_window(_query: &str) -> Result<String, String> {
 
 #[cfg(windows)]
 pub fn window_action(action: &str) -> Result<String, String> {
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+        ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
     };
-    let hwnd = unsafe { GetForegroundWindow() };
-    if hwnd.0.is_null() {
-        return Err("No hay ninguna ventana activa".into());
-    }
     let (flag, label) = match action.to_lowercase().as_str() {
-        "minimize" => (SW_MINIMIZE, "Ventana minimizada."),
-        "maximize" => (SW_MAXIMIZE, "Ventana maximizada."),
-        "restore" => (SW_RESTORE, "Ventana restaurada."),
+        "minimize" => (SW_MINIMIZE, "Ventana minimizada"),
+        "maximize" => (SW_MAXIMIZE, "Ventana maximizada"),
+        "restore" => (SW_RESTORE, "Ventana restaurada"),
         other => return Err(format!("Acción de ventana desconocida: {other}")),
     };
+    let window = platform::ensure_external_foreground()?;
     unsafe {
-        let _ = ShowWindow(hwnd, flag);
+        let _ = ShowWindow(HWND(window.hwnd as *mut core::ffi::c_void), flag);
     }
-    Ok(label.into())
+    Ok(format!("{label}: {}.", window.title))
 }
 
 #[cfg(not(windows))]
@@ -602,11 +685,77 @@ fn new_enigo() -> Result<enigo::Enigo, String> {
         .map_err(|e| format!("No se pudo inicializar la entrada simulada: {e}"))
 }
 
-pub fn type_text(text: &str) -> Result<String, String> {
-    use enigo::Keyboard;
+/// Caracteres que se envían de una vez; entre envíos se puede detener.
+const CHUNK_CHARS: usize = 20;
+
+/// Ventana que recibirá la entrada (nunca la de JARVIS).
+fn input_window() -> Result<Option<isize>, String> {
+    #[cfg(windows)]
+    {
+        platform::ensure_external_foreground().map(|w| Some(w.hwnd))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(None)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Piece {
+    Text(String),
+    Enter,
+    Tab,
+}
+
+/// Trocea el texto; cada salto de línea (`\r\n`, `\r` o `\n`) es un solo Intro.
+fn split_typing(text: &str) -> Vec<Piece> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = Vec::new();
+    let mut chunk = String::new();
+    for c in text.chars() {
+        if c == '\n' || c == '\t' {
+            if !chunk.is_empty() {
+                out.push(Piece::Text(std::mem::take(&mut chunk)));
+            }
+            out.push(if c == '\n' { Piece::Enter } else { Piece::Tab });
+        } else if c != '\0' {
+            chunk.push(c);
+            if chunk.chars().count() == CHUNK_CHARS {
+                out.push(Piece::Text(std::mem::take(&mut chunk)));
+            }
+        }
+    }
+    if !chunk.is_empty() {
+        out.push(Piece::Text(chunk));
+    }
+    out
+}
+
+pub fn type_text(text: &str, stop: &dyn Fn() -> bool) -> Result<String, String> {
+    use enigo::{Direction, Key, Keyboard};
+    let window = input_window()?;
     let mut e = new_enigo()?;
-    e.text(text).map_err(|err| format!("Error al escribir: {err}"))?;
-    Ok(format!("Texto escrito ({} caracteres).", text.chars().count()))
+    let mut typed = 0;
+    for piece in split_typing(text) {
+        if stop() {
+            return Err(format!("Detenido tras escribir {typed} caracteres."));
+        }
+        let moved = window.is_some() && platform::foreground().map(|w| w.hwnd) != window;
+        if moved {
+            return Err(format!(
+                "La ventana activa ha cambiado; dejé de escribir tras {typed} caracteres."
+            ));
+        }
+        let (result, n) = match &piece {
+            Piece::Text(t) => (e.text(t), t.chars().count()),
+            Piece::Enter => (e.key(Key::Return, Direction::Click), 1),
+            Piece::Tab => (e.key(Key::Tab, Direction::Click), 1),
+        };
+        result.map_err(|err| format!("Error al escribir: {err}"))?;
+        typed += n;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Ok(format!("Texto escrito ({typed} caracteres)."))
 }
 
 fn map_key(token: &str) -> Result<enigo::Key, String> {
@@ -670,6 +819,7 @@ pub fn press_keys(combo: &str) -> Result<String, String> {
         .iter()
         .map(|p| map_key(p))
         .collect::<Result<_, _>>()?;
+    input_window()?;
     let mut e = new_enigo()?;
     let (mods, last) = keys.split_at(keys.len() - 1);
     for m in mods {
@@ -693,6 +843,7 @@ pub fn scroll(direction: &str, amount: i32) -> Result<String, String> {
         "down" => amount,
         other => return Err(format!("Dirección de scroll desconocida: {other}")),
     };
+    input_window()?;
     let mut e = new_enigo()?;
     e.scroll(delta, Axis::Vertical)
         .map_err(|err| format!("Error de scroll: {err}"))?;
@@ -838,30 +989,32 @@ fn primary_monitor() -> Result<xcap::Monitor, String> {
         .ok_or_else(|| "No se encontró ningún monitor".to_string())
 }
 
-pub fn screenshot(paths: &Paths, custom_path: Option<&str>) -> Result<String, String> {
+pub fn screenshot(
+    paths: &Paths,
+    dirs: &KnownDirs,
+    custom_path: Option<&str>,
+) -> Result<String, String> {
+    let custom = match custom_path {
+        Some(p) if !p.trim().is_empty() => Some(platform::resolve_path(p, dirs)?),
+        _ => None,
+    };
+    platform::exclude_own_windows_from_capture();
     let monitor = primary_monitor()?;
     let img = monitor
         .capture_image()
         .map_err(|e| format!("Captura fallida: {e}"))?;
-    let path: PathBuf = match custom_path {
-        Some(p) if !p.trim().is_empty() => {
-            let p = PathBuf::from(p.trim());
-            if p.is_absolute() {
-                p
-            } else {
-                paths.data.join(p)
-            }
-        }
-        _ => {
-            let name = format!(
-                "captura_{}.png",
-                chrono::Local::now().format("%Y%m%d_%H%M%S")
-            );
-            paths.screenshots.join(name)
-        }
-    };
+    let path = custom.unwrap_or_else(|| {
+        let name = format!(
+            "captura_{}.png",
+            chrono::Local::now().format("%Y%m%d_%H%M%S")
+        );
+        paths.screenshots.join(name)
+    });
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
+    }
+    if path.is_file() {
+        super::files::backup(&paths.data.join("backups"), &path)?;
     }
     img.save(&path)
         .map_err(|e| format!("No se pudo guardar la captura: {e}"))?;
@@ -873,20 +1026,31 @@ pub fn screenshot(paths: &Paths, custom_path: Option<&str>) -> Result<String, St
     ))
 }
 
-fn capture_to_ocr_file(paths: &Paths) -> Result<(PathBuf, i32, i32), String> {
+/// Captura temporal para el OCR; se borra al soltarla.
+struct OcrShot(PathBuf);
+
+impl Drop for OcrShot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Líneas reconocidas en el monitor principal y el origen de este.
+fn ocr_screen(paths: &Paths, language: &str) -> Result<(Vec<OcrLine>, i32, i32), String> {
+    platform::exclude_own_windows_from_capture();
     let monitor = primary_monitor()?;
     let mx = monitor.x().unwrap_or(0);
     let my = monitor.y().unwrap_or(0);
     let img = monitor
         .capture_image()
         .map_err(|e| format!("Captura fallida: {e}"))?;
-    let path = paths.data.join("ocr_screen.png");
-    img.save(&path)
+    let shot = OcrShot(paths.data.join("ocr_screen.png"));
+    img.save(&shot.0)
         .map_err(|e| format!("No se pudo guardar la captura: {e}"))?;
-    Ok((path, mx, my))
+    let lines = super::ocr::recognize_file(&shot.0, &language_tag(language))?;
+    Ok((lines, mx, my))
 }
 
-#[cfg(windows)]
 fn language_tag(lang: &str) -> String {
     match lang.to_lowercase().as_str() {
         "es" => "es-ES".into(),
@@ -902,8 +1066,7 @@ fn language_tag(lang: &str) -> String {
 
 #[cfg(windows)]
 pub fn read_screen_text(paths: &Paths, language: &str) -> Result<String, String> {
-    let (file, _, _) = capture_to_ocr_file(paths)?;
-    let lines = super::ocr::recognize_file(&file, &language_tag(language))?;
+    let (lines, _, _) = ocr_screen(paths, language)?;
     let text = lines
         .iter()
         .map(|l| l.text.trim())
@@ -922,57 +1085,86 @@ pub fn read_screen_text(_paths: &Paths, _language: &str) -> Result<String, Strin
     Err("El OCR solo está disponible en Windows".into())
 }
 
-#[cfg(windows)]
-pub fn click_on_text(paths: &Paths, language: &str, query: &str) -> Result<String, String> {
-    use enigo::{Button, Coordinate, Direction, Mouse};
-    let (file, mx, my) = capture_to_ocr_file(paths)?;
-    let lines = super::ocr::recognize_file(&file, &language_tag(language))?;
-    let qn = normalize(query);
-    let terms: Vec<&str> = qn.split_whitespace().filter(|t| t.len() >= 2).collect();
+struct TextMatch {
+    /// Texto del botón o frase que contiene la coincidencia.
+    label: String,
+    x: i32,
+    y: i32,
+}
+
+/// Busca el tramo de una línea que contiene **todas** las palabras pedidas.
+fn best_match(lines: &[OcrLine], query: &str) -> Option<TextMatch> {
+    let query = normalize(query);
+    let terms: Vec<&str> = query.split_whitespace().collect();
     if terms.is_empty() {
+        return None;
+    }
+    let hit = |word: &str, term: &str| word == term || (term.len() >= 3 && word.contains(term));
+    let mut best: Option<((bool, usize, usize), TextMatch)> = None;
+    for line in lines {
+        let words: Vec<String> = line.words.iter().map(|w| normalize(&w.text)).collect();
+        // Tramo contiguo más corto que cubre todos los términos.
+        let span = (0..words.len())
+            .filter_map(|start| {
+                (start..words.len())
+                    .find(|&end| {
+                        terms
+                            .iter()
+                            .all(|t| words[start..=end].iter().any(|w| hit(w, t)))
+                    })
+                    .map(|end| (start, end))
+            })
+            .min_by_key(|(a, b)| b - a);
+        let Some((start, end)) = span else {
+            continue;
+        };
+        // La etiqueta incluye las palabras pegadas: son el mismo botón.
+        let near = |a: usize, b: usize| {
+            let (l, r) = (&line.words[a], &line.words[b]);
+            r.x - (l.x + l.w) <= l.h.max(r.h)
+        };
+        let (mut from, mut to) = (start, end);
+        while from > 0 && near(from - 1, from) {
+            from -= 1;
+        }
+        while to + 1 < words.len() && near(to, to + 1) {
+            to += 1;
+        }
+        let join = |a: usize, b: usize| {
+            line.words[a..=b]
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let label = join(from, to);
+        let exact = normalize(&join(start, end)) == query;
+        let score = (!exact, label.chars().count(), end - start);
+        if best.as_ref().is_none_or(|(s, _)| score < *s) {
+            let found = &line.words[start..=end];
+            let x0 = found.iter().map(|w| w.x).min()?;
+            let y0 = found.iter().map(|w| w.y).min()?;
+            let x1 = found.iter().map(|w| w.x + w.w).max()?;
+            let y1 = found.iter().map(|w| w.y + w.h).max()?;
+            let m = TextMatch {
+                label,
+                x: (x0 + x1) / 2,
+                y: (y0 + y1) / 2,
+            };
+            best = Some((score, m));
+        }
+    }
+    best.map(|(_, m)| m)
+}
+
+/// Localiza un texto en pantalla sin hacer clic.
+pub fn locate_text(paths: &Paths, language: &str, query: &str) -> Result<ClickTarget, String> {
+    if query.trim().is_empty() {
         return Err("Texto de búsqueda vacío".into());
     }
-
-    let mut best: Option<(usize, i32, i32, i32, i32, String)> = None;
-    for line in &lines {
-        let ln = normalize(&line.text);
-        let matched_terms = terms.iter().filter(|t| ln.contains(**t)).count();
-        if matched_terms == 0 {
-            continue;
-        }
-        // Unir los rectángulos de las palabras que coinciden con la consulta.
-        let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
-        for w in &line.words {
-            let wn = normalize(&w.text);
-            if terms
-                .iter()
-                .any(|t| wn.contains(*t) || (t.len() >= 4 && t.contains(wn.as_str())))
-            {
-                rects.push((w.x, w.y, w.x + w.w, w.y + w.h));
-            }
-        }
-        if rects.is_empty() {
-            for w in &line.words {
-                rects.push((w.x, w.y, w.x + w.w, w.y + w.h));
-            }
-        }
-        if rects.is_empty() {
-            continue;
-        }
-        let x0 = rects.iter().map(|r| r.0).min().unwrap();
-        let y0 = rects.iter().map(|r| r.1).min().unwrap();
-        let x1 = rects.iter().map(|r| r.2).max().unwrap();
-        let y1 = rects.iter().map(|r| r.3).max().unwrap();
-        let better = best
-            .as_ref()
-            .map(|b| matched_terms > b.0)
-            .unwrap_or(true);
-        if better {
-            best = Some((matched_terms, x0, y0, x1, y1, line.text.clone()));
-        }
-    }
-
-    let Some((_, x0, y0, x1, y1, text)) = best else {
+    input_window()?;
+    let (lines, mx, my) = ocr_screen(paths, language)?;
+    let Some(m) = best_match(&lines, query) else {
         let sample = lines
             .iter()
             .take(12)
@@ -985,23 +1177,48 @@ pub fn click_on_text(paths: &Paths, language: &str, query: &str) -> Result<Strin
             truncate_chars(&sample, 400)
         ));
     };
+    let (x, y) = (mx + m.x, my + m.y);
+    Ok(ClickTarget {
+        label: m.label,
+        x,
+        y,
+        window: platform::window_at(x, y),
+    })
+}
 
-    let cx = mx + (x0 + x1) / 2;
-    let cy = my + (y0 + y1) / 2;
+/// Hace clic si en ese punto sigue estando la misma ventana ajena.
+pub fn click_at(target: &ClickTarget) -> Result<String, String> {
+    use enigo::{Button, Coordinate, Direction, Mouse};
+    let expected = target
+        .window
+        .as_ref()
+        .ok_or("No se sabe qué ventana recibiría el clic")?;
+    let now = platform::window_at(target.x, target.y)
+        .ok_or("No hay ninguna ventana en ese punto")?;
+    if now.is_self {
+        return Err("Ese punto lo tapa la ventana de JARVIS; muévela o minimízala.".into());
+    }
+    if now.hwnd != expected.hwnd || now.pid != expected.pid {
+        return Err("La ventana ha cambiado desde que se localizó; no he hecho clic.".into());
+    }
     let mut e = new_enigo()?;
-    e.move_mouse(cx, cy, Coordinate::Abs)
+    e.move_mouse(target.x, target.y, Coordinate::Abs)
         .map_err(|err| format!("No se pudo mover el ratón: {err}"))?;
     std::thread::sleep(std::time::Duration::from_millis(80));
     e.button(Button::Left, Direction::Click)
         .map_err(|err| format!("No se pudo hacer clic: {err}"))?;
     // Dar un instante a que la interfaz reaccione antes de la siguiente captura/OCR.
     std::thread::sleep(std::time::Duration::from_millis(350));
-    Ok(format!("Clic en '{}' ({cx}, {cy}).", truncate_chars(&text, 60)))
+    Ok(format!(
+        "Clic en '{}' ({}, {}).",
+        truncate_chars(&target.label, 60),
+        target.x,
+        target.y
+    ))
 }
 
-#[cfg(not(windows))]
-pub fn click_on_text(_paths: &Paths, _language: &str, _query: &str) -> Result<String, String> {
-    Err("El OCR solo está disponible en Windows".into())
+pub fn click_on_text(paths: &Paths, language: &str, query: &str) -> Result<String, String> {
+    click_at(&locate_text(paths, language, query)?)
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1057,17 +1274,9 @@ pub fn system_info() -> Result<String, String> {
     ))
 }
 
-/// Abre una ruta local con la aplicación predeterminada.
+/// Abre una ruta local (o URL) con la aplicación predeterminada.
 pub fn open_local_path(path: &str) -> Result<(), String> {
-    let mut cmd = Command::new("cmd");
-    cmd.args(["/C", "start", "", path])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    quiet(&mut cmd);
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("No se pudo abrir '{path}': {e}"))
+    shell_open(path)
 }
 
 /// URL de búsqueda de Google codificada.
@@ -1116,5 +1325,63 @@ mod tests {
         assert_eq!(find_start_menu_app(&roots, "opera gx"), Some(opera.clone()));
         assert_eq!(find_start_menu_app(&roots, "inventada"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unrelated_exe_in_matching_folder_is_not_picked() {
+        let dir = std::env::temp_dir().join(format!("jarvis_test_exe_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Spotify")).unwrap();
+        std::fs::write(dir.join("Spotify/migrator.exe"), b"x").unwrap();
+        let roots = vec![dir.clone()];
+        assert_eq!(find_exe_in(&roots, "spotify"), None);
+        std::fs::write(dir.join("Spotify/Spotify.exe"), b"x").unwrap();
+        assert_eq!(
+            find_exe_in(&roots, "spotify"),
+            Some(dir.join("Spotify/Spotify.exe"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newlines_become_a_single_enter() {
+        assert_eq!(
+            split_typing(" a\r\nb\n\tc "),
+            vec![
+                Piece::Text(" a".into()),
+                Piece::Enter,
+                Piece::Text("b".into()),
+                Piece::Enter,
+                Piece::Tab,
+                Piece::Text("c ".into()),
+            ]
+        );
+    }
+
+    fn line(words: &[(&str, i32)]) -> OcrLine {
+        OcrLine {
+            text: words.iter().map(|w| w.0).collect::<Vec<_>>().join(" "),
+            words: words
+                .iter()
+                .map(|(t, x)| crate::tools::ocr::OcrWord {
+                    text: t.to_string(),
+                    x: *x,
+                    y: 0,
+                    w: 40,
+                    h: 20,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn all_terms_must_match_and_label_keeps_the_button() {
+        let lines = [
+            line(&[("Guardar", 0), ("Cancelar", 300)]),
+            line(&[("Comprar", 0), ("ya", 45)]),
+        ];
+        assert!(best_match(&lines, "guardar como").is_none());
+        let m = best_match(&lines, "guardar").unwrap();
+        assert_eq!((m.label.as_str(), m.x), ("Guardar", 20));
+        assert_eq!(best_match(&lines, "ya").unwrap().label, "Comprar ya");
     }
 }
