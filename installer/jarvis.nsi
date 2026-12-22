@@ -10,7 +10,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.1.6"
+  !define VERSION "1.2.0"
 !endif
 !ifndef SRCDIR
   !define SRCDIR ".."

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/jarvis-core", "crates/jarvis-voice", "crates/jarvis-app", "crates/jarvis-safety"]
 
 [workspace.package]
-version = "1.1.6"
+version = "1.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["JARVIS contributors"]

@@ -20,6 +20,7 @@
       <a href="#instalacion">Instalación</a>
       <a href="#ia">IA</a>
       <a href="#uso">Uso</a>
+      <a href="#seguridad">Seguridad</a>
       <a href="#herramientas">Herramientas</a>
       <a href="#configuracion">Configuración</a>
       <a href="#desarrollo">Desarrollo</a>
@@ -38,7 +39,7 @@
       <a class="btn primary" href="https://github.com/Pausiar/JARVIS/releases/latest">Descargar para Windows</a>
       <a class="btn" href="https://github.com/Pausiar/JARVIS">Código en GitHub</a>
     </div>
-    <p class="meta">v1.1.6 · Windows 10/11 · Rust · Licencia MIT</p>
+    <p class="meta">v1.2.0 · Windows 10/11 · Rust · Licencia MIT</p>
   </section>
 
   <section class="wrap features" aria-label="Características">
@@ -52,7 +53,7 @@
     </article>
     <article class="card">
       <h3>Agente del PC</h3>
-      <p>28 herramientas: abrir apps, ventanas, teclado y atajos, OCR de pantalla, archivos, web, volumen, multimedia y PowerShell con confirmación.</p>
+      <p>30 herramientas: abrir apps, ventanas, teclado y atajos, OCR de pantalla, archivos (borrado a la Papelera), web, volumen, multimedia y PowerShell restringido con confirmación.</p>
     </article>
     <article class="card">
       <h3>Memoria</h3>
@@ -63,6 +64,10 @@
       <p>Hora, fecha, saludos, volumen, capturas, bloquear sesión y recordar se resuelven en local en milisegundos.</p>
     </article>
     <article class="card">
+      <h3>Seguridad por diseño</h3>
+      <p>Cada acción pasa por una política que permite, pide confirmación o bloquea. Protege el sistema operativo, compras, tarjetas, consolas y contraseñas. Registro de auditoría. <a href="#seguridad">Ver seguridad</a>.</p>
+    </article>
+    <article class="card">
       <h3>HUD egui</h3>
       <p>Reactor animado, nivel de voz, chat con streaming, estado de proveedores, métricas del sistema, ajustes y atajo global Ctrl+Shift+J.</p>
     </article>
@@ -71,7 +76,7 @@
   <section class="wrap" id="instalacion">
     <h2>Instalación</h2>
     <ol class="steps">
-      <li>Descarga <code>JARVIS-Setup-1.1.6.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
+      <li>Descarga <code>JARVIS-Setup-1.2.0.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
       <li>El asistente instala J.A.R.V.I.S. para tu usuario en <code>%LOCALAPPDATA%\Programs\JARVIS</code>, sin pedir administrador.</li>
       <li>Crea el acceso directo <strong>JARVIS</strong> en el escritorio y en el menú Inicio.</li>
       <li>Abre JARVIS desde el acceso directo.</li>
@@ -96,7 +101,7 @@
     <pre><code>{
   "cloud_provider": "nvidia",
   "nvidia_api_key": "nvapi-...",
-  "nvidia_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "nvidia_model": "qwen/qwen4-35b-a3b",
   "brain_mode": "auto"
 }</code></pre>
 
@@ -108,7 +113,7 @@
         <tbody>
           <tr>
             <td><strong>NVIDIA NIM</strong></td>
-            <td><code>cloud_provider: "nvidia"</code>, <code>nvidia_api_key</code>, <code>nvidia_model</code> (por defecto <code>nvidia/nemotron-3.5-lightning-30b-a3b</code>)</td>
+            <td><code>cloud_provider: "nvidia"</code>, <code>nvidia_api_key</code>, <code>nvidia_model</code> (por defecto <code>qwen/qwen4-35b-a3b</code>)</td>
             <td>Gratuita en <a href="https://build.nvidia.com/settings">build.nvidia.com/settings</a> (<code>nvapi-...</code>). Variable: <code>NVIDIA_API_KEY</code>.</td>
           </tr>
           <tr>
@@ -130,7 +135,7 @@
       </table>
     </div>
 
-    <p><code>cloud_provider</code> elige el proveedor preferido (<code>github</code>, <code>gemini</code> o <code>nvidia</code>). Los demás con clave quedan como respaldo. Usa un modelo con <em>tool calling</em>; en NVIDIA NIM puedes poner cualquier modelo de <a href="https://build.nvidia.com">build.nvidia.com</a> en <code>nvidia_model</code>. Con los modelos Nemotron 3.x de NIM, JARVIS desactiva el modo razonamiento para que respondan en ~1–2 s en vez de tardar decenas de segundos.</p>
+    <p><code>cloud_provider</code> elige el proveedor preferido (<code>github</code>, <code>gemini</code> o <code>nvidia</code>). Los demás con clave quedan como respaldo. Usa un modelo con <em>tool calling</em>; en NVIDIA NIM puedes poner cualquier modelo de <a href="https://build.nvidia.com">build.nvidia.com</a> en <code>nvidia_model</code>. Por defecto usa <code>qwen/qwen4-35b-a3b</code> con el modo razonamiento desactivado (<code>nvidia_thinking: "off"</code>). La velocidad de respuesta depende del servicio de NVIDIA y no está garantizada.</p>
 
     <div class="table-wrap">
       <table>
@@ -153,11 +158,13 @@
       <li><strong>Escribir:</strong> barra inferior + Enter o botón <strong>Enviar</strong>.</li>
       <li><strong>Hablar:</strong> di «Jarvis, abre Chrome» de una vez, o di «Jarvis» y espera a <em>ESCUCHANDO</em>.</li>
       <li><strong>Push-to-talk:</strong> botón <strong>Hablar</strong> (graba una frase y la envía).</li>
-      <li><strong>Interrumpir:</strong> botón <strong>Detener</strong>, o di «Jarvis», «silencio» o «cállate» mientras habla.</li>
+      <li><strong>Detener:</strong> botón <strong>Detener</strong>, atajo <code>Ctrl+Shift+K</code>, doble Esc, mover el ratón durante una automatización, o di «para», «cállate» o «silencio» mientras trabaja o habla.</li>
+      <li><strong>Parada de emergencia:</strong> botón <strong>PARADA</strong>: detiene todo y bloquea las herramientas hasta desbloquearlas.</li>
+      <li><strong>Indicaciones:</strong> si escribes o dices algo mientras trabaja, se añade a la tarea en curso.</li>
       <li><strong>Voz ON/OFF:</strong> activa o silencia las respuestas habladas.</li>
       <li><strong>Ajustes:</strong> botón <strong>Ajustes</strong> en la barra superior. Configura nombre, idioma, atajo global, modo de IA, proveedor y claves API, Ollama, wake word, micrófono, sensibilidad, Whisper, TTS, voz y ventana. Se guarda y se aplica al momento.</li>
       <li><strong>Atajo global:</strong> <code>Ctrl+Shift+J</code> muestra u oculta la ventana (configurable en <code>hotkey</code>).</li>
-      <li><strong>Confirmaciones:</strong> <code>run_powershell</code> muestra <strong>Permitir / Denegar</strong> antes de ejecutar.</li>
+      <li><strong>Confirmaciones:</strong> las acciones sensibles muestran <strong>Permitir / Denegar</strong>. Las de riesgo bajo también se aprueban por voz con «confirmo»; las de riesgo alto, solo con el botón.</li>
     </ul>
     <h3>Ejemplos de órdenes</h3>
     <ul class="examples">
@@ -173,13 +180,51 @@
     </ul>
   </section>
 
+  <section class="wrap" id="seguridad">
+    <h2>Seguridad</h2>
+    <p>JARVIS controla tu PC, así que cada herramienta pasa por una política de seguridad antes de ejecutarse. Decide si la acción se permite, si pide confirmación o si se bloquea. Lo desconocido se bloquea.</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Siempre bloqueado</th><th>Pide confirmación</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>
+              Escribir, mover o borrar en el sistema operativo y en los programas (<code>C:\Windows</code>, <code>Program Files</code>…).<br>
+              Consolas: cmd, PowerShell y terminales.<br>
+              Compras, formularios de pago, números de tarjeta e IBAN (también pegados).<br>
+              Campos de contraseña y ventanas de administrador.<br>
+              Carpetas de red para escritura y apagado del equipo.
+            </td>
+            <td>
+              Borrar o mover archivos (van siempre a la <strong>Papelera</strong>).<br>
+              Sobrescribir archivos (se guarda antes una copia).<br>
+              Ejecutar programas y documentos con macros.<br>
+              PowerShell (solo una lista blanca de cmdlets).<br>
+              Acciones con texto de páginas web o documentos externos.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul class="facts">
+      <li><strong>Detener:</strong> botón, <code>Ctrl+Shift+K</code>, doble Esc, mover el ratón durante una automatización, o decir «para», «cállate» o «silencio». El botón <strong>PARADA</strong> bloquea las herramientas.</li>
+      <li><strong>Auditoría:</strong> cada decisión queda en <code>data/logs/audit-AAAA-MM.jsonl</code>.</li>
+      <li><strong>Voz:</strong> «confirmo» aprueba solo acciones de riesgo bajo; las de riesgo alto requieren el botón.</li>
+    </ul>
+    <p><strong>Lo que no se puede garantizar:</strong> la detección de compras es heurística y no lee la URL de la barra del navegador; el OCR solo mira el monitor principal; el modelo puede dejarse influir por contenido de una web. Por eso, <strong>no guardes tarjetas en el navegador</strong> mientras uses JARVIS y <strong>no lo ejecutes como administrador</strong>.</p>
+    <p>Detalle completo: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/SEGURIDAD.md">SEGURIDAD.md</a>. Novedades de la versión y lista de prueba manual: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/NOTAS-1.2.0.md">NOTAS-1.2.0.md</a>. <strong>Esta versión todavía no se ha probado en un PC real con Windows.</strong></p>
+  </section>
+
   <section class="wrap" id="herramientas">
-    <h2>Herramientas del agente (28)</h2>
+    <h2>Herramientas del agente (30)</h2>
     <pre class="tools"><code>open_app · open_url · search_web · fetch_url · list_windows · focus_window · window_action
 type_text · press_key · scroll · click_text (OCR) · volume · media
 clipboard_read · clipboard_write · screenshot · read_screen (OCR) · lock_screen
-system_info · file_read · file_write · file_list · file_search · open_path
-remember · recall · forget · run_powershell (pide confirmación)</code></pre>
+system_info · file_read · file_write · file_delete (Papelera) · file_move · file_list · file_search · open_path
+remember · recall · forget · run_powershell (lista blanca, pide confirmación)</code></pre>
+    <p>Cada herramienta pasa por la puerta de seguridad. Lo que no está en la lista se bloquea.</p>
   </section>
 
   <section class="wrap" id="linea-comandos">
@@ -205,13 +250,14 @@ jarvis --help                # ayuda</code></pre>
           <tr><td><code>language</code></td><td><code>"es"</code></td><td>Idioma de respuesta y voz.</td></tr>
           <tr><td><code>brain_mode</code></td><td><code>"auto"</code></td><td><code>auto</code> / <code>local</code> / <code>cloud</code>.</td></tr>
           <tr><td><code>cloud_provider</code></td><td><code>"github"</code></td><td>Proveedor preferido: <code>github</code>, <code>gemini</code> o <code>nvidia</code>.</td></tr>
-          <tr><td><code>nvidia_api_key</code>, <code>nvidia_model</code></td><td><code>""</code>, <code>"nvidia/nemotron-3.5-lightning-30b-a3b"</code></td><td>Clave y modelo de NVIDIA NIM. Los antiguos valores por defecto (<code>qwen/qwen4-35b-a3b</code>, <code>nvidia/nemotron-3.5-bolt-e4b</code>) se migran solos al actual.</td></tr>
+          <tr><td><code>nvidia_api_key</code>, <code>nvidia_model</code></td><td><code>""</code>, <code>"qwen/qwen4-35b-a3b"</code></td><td>Clave y modelo de NVIDIA NIM. Los valores por defecto de la 1.1.x (<code>nvidia/nemotron-3.5-lightning-30b-a3b</code>, <code>nvidia/nemotron-3.5-bolt-e4b</code>) se migran una sola vez a Qwen.</td></tr>
+          <tr><td><code>nvidia_thinking</code></td><td><code>"off"</code></td><td>Modo de razonamiento del modelo NIM.</td></tr>
           <tr><td><code>github_token</code>, <code>github_model</code></td><td><code>""</code>, <code>"gpt-4o-mini"</code></td><td>Token y modelo de GitHub Models.</td></tr>
           <tr><td><code>gemini_api_key</code>, <code>gemini_model</code></td><td><code>""</code>, <code>"gemini-2.5-flash"</code></td><td>Clave y modelo de Google Gemini.</td></tr>
           <tr><td><code>ollama_host</code></td><td><code>"http://localhost:11434"</code></td><td>Servidor Ollama.</td></tr>
           <tr><td><code>ollama_model</code></td><td><code>"qwen2.5:7b"</code></td><td>Modelo local (con <em>tool calling</em>).</td></tr>
-          <tr><td><code>llm_timeout_secs</code></td><td><code>90</code></td><td>Tiempo máximo por petición al modelo.</td></tr>
-          <tr><td><code>max_agent_steps</code></td><td><code>16</code></td><td>Pasos máximos del bucle de herramientas.</td></tr>
+          <tr><td><code>llm_timeout_secs</code></td><td><code>120</code></td><td>Tiempo máximo por petición al modelo.</td></tr>
+          <tr><td><code>max_agent_steps</code></td><td><code>25</code></td><td>Pasos máximos del bucle de herramientas.</td></tr>
           <tr><td><code>temperature</code></td><td><code>0.4</code></td><td>Creatividad del modelo.</td></tr>
           <tr><td><code>wake_word</code></td><td><code>"jarvis"</code></td><td>Palabra de activación.</td></tr>
           <tr><td><code>wake_word_enabled</code></td><td><code>true</code></td><td>Escucha continua con wake word.</td></tr>
@@ -223,9 +269,12 @@ jarvis --help                # ayuda</code></pre>
           <tr><td><code>tts_engine</code></td><td><code>"neural"</code></td><td>Motor de voz: <code>neural</code> (Supertonic 3 local, más humano) o <code>system</code> (voces de Windows).</td></tr>
           <tr><td><code>tts_rate</code></td><td><code>1.0</code></td><td>Velocidad de voz (0.5 lenta – 1.5 rápida).</td></tr>
           <tr><td><code>tts_voice</code></td><td><code>""</code></td><td>Voz neuronal <code>M1</code>–<code>M5</code> / <code>F1</code>–<code>F5</code> (vacío = <code>M3</code>, recomendada). Con <code>system</code>, parte del nombre de la voz de Windows.</td></tr>
-          <tr><td><code>confirm_dangerous</code></td><td><code>true</code></td><td>Pedir confirmación antes de PowerShell.</td></tr>
+          <tr><td><code>confirm_dangerous</code></td><td><code>true</code></td><td>Pedir confirmación de las acciones de riesgo bajo (las de riesgo alto y las bloqueadas no cambian).</td></tr>
           <tr><td><code>always_on_top</code></td><td><code>false</code></td><td>Ventana siempre encima.</td></tr>
           <tr><td><code>hotkey</code></td><td><code>"ctrl+shift+j"</code></td><td>Atajo global para mostrar u ocultar la HUD.</td></tr>
+          <tr><td><code>stop_hotkey</code></td><td><code>"ctrl+shift+k"</code></td><td>Atajo global para detener la tarea en curso.</td></tr>
+          <tr><td><code>takeover_mouse</code>, <code>takeover_double_esc</code></td><td><code>true</code>, <code>true</code></td><td>Detener la automatización al mover el ratón o con doble Esc (solo Windows).</td></tr>
+          <tr><td><code>extra_protected_paths</code></td><td><code>[]</code></td><td>Rutas adicionales que el agente no puede modificar.</td></tr>
         </tbody>
       </table>
     </div>
@@ -237,9 +286,11 @@ jarvis --help                # ayuda</code></pre>
     <ul class="facts">
       <li><code>jarvis-core</code>: configuración, cliente LLM (OpenAI-compatible, streaming SSE, fallback), agente, herramientas, atajos locales y memoria SQLite.</li>
       <li><code>jarvis-voice</code>: captura de micrófono (cpal), VAD, Whisper local (whisper.cpp), voz neuronal Supertonic 3 (ONNX en CPU) y TTS de Windows (WinRT) como respaldo.</li>
+      <li><code>jarvis-safety</code>: política de seguridad (permitir, confirmar o bloquear), sin entrada/salida, con pruebas.</li>
       <li><code>jarvis-app</code>: HUD egui/eframe, backend tokio, wake word/barge-in, streaming a voz, comandos <code>--doctor</code>, <code>--text</code> y <code>--transcribe</code>.</li>
     </ul>
-    <pre><code>cargo test --workspace
+    <pre><code>cargo test -p jarvis-safety -p jarvis-core
+cargo test --workspace
 cargo build --release
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1</code></pre>
     <p>El script del instalador genera <code>dist\JARVIS-Setup-&lt;versión&gt;.exe</code>; si NSIS no está instalado, descarga NSIS 3.13 en <code>target\tools</code>. El workflow <code>.github/workflows/release.yml</code> compila el ejecutable y el instalador en Windows y lo adjunta a la Release al empujar un tag <code>v*</code>.</p>
@@ -256,7 +307,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1<
         <tbody>
           <tr><td>«No he podido contactar con el modelo»</td><td>Sin clave en la nube y Ollama apagado. Revisa las claves en <strong>Ajustes</strong> (o en <code>config.json</code>) o arranca Ollama (<code>ollama serve</code> y <code>ollama pull &lt;modelo&gt;</code>).</td></tr>
           <tr><td>NVIDIA NIM devuelve 401/403</td><td>Revisa que <code>nvidia_api_key</code> empiece por <code>nvapi-</code> y que el modelo exista en build.nvidia.com; cámbialo en <code>nvidia_model</code>.</td></tr>
-          <tr><td>NVIDIA NIM no responde o tarda mucho</td><td>Desde v1.1.6 el modelo por defecto es <code>nvidia/nemotron-3.5-lightning-30b-a3b</code> (respuesta ~1–2 s, con razonamiento desactivado). El antiguo <code>qwen/qwen4-35b-a3b</code> puede tardar más de 90 s en el plan gratuito: si lo tienes en <code>config.json</code>, se cambia solo al nuevo. La lista de modelos gratuitos de NIM cambia; compruébala en build.nvidia.com y elige otro con <em>tool calling</em> en <code>nvidia_model</code>.</td></tr>
+          <tr><td>NVIDIA NIM no responde o tarda mucho</td><td>Desde v1.2.0 el modelo por defecto es <code>qwen/qwen4-35b-a3b</code> con el razonamiento desactivado. La velocidad depende del servicio de NVIDIA. Sube <code>llm_timeout_secs</code> o prueba otro modelo con <em>tool calling</em> en <code>nvidia_model</code>. Si tenías Nemotron por defecto, se cambió a Qwen una vez; si lo elegiste a propósito, vuelve a seleccionarlo en Ajustes.</td></tr>
           <tr><td>No me oye o se activa solo</td><td>Ajusta <code>vad_threshold</code> (súbelo con ruido, bájalo si hablas bajo) o usa el botón <strong>Hablar</strong>.</td></tr>
           <tr><td>La voz tarda</td><td>Usa <code>whisper_model: "small"</code> (~3 s por orden). <code>turbo</code> (por defecto) es el más preciso pero tarda unos 8 s.</td></tr>
           <tr><td>La voz neuronal no suena</td><td>Comprueba la descarga en <code>data\models\supertonic3</code> y el altavoz; si falla, JARVIS usa las voces de Windows. Puedes forzarlas con <code>tts_engine: "system"</code>.</td></tr>

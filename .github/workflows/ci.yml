@@ -1,0 +1,29 @@
+name: CI
+
+# Pruebas de la política de seguridad (jarvis-safety) y del núcleo (jarvis-core)
+# en Windows, en cada push y pull request. No compila el instalador ni el HUD:
+# eso lo hace release.yml al empujar un tag v*.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust estable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Caché de Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pruebas de jarvis-safety y jarvis-core
+        run: cargo test -p jarvis-safety -p jarvis-core
