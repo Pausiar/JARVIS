@@ -11,12 +11,18 @@ mod backend;
 
 use backend::{start_backend, Command};
 use jarvis_core::config::{Config, Paths};
-use jarvis_core::events::{AppEvent, AssistantState};
+use jarvis_core::events::{AppEvent, AssistantState, Risk};
 use jarvis_core::llm::Router;
 use jarvis_core::memory::Memory;
 use jarvis_core::tools::build_registry;
 use std::io::{BufRead, Write};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Espera máxima de una respuesta a una confirmación en modo texto. El agente
+/// deniega a los 120 s; se contesta antes para que la denegación sea nuestra.
+const TEXT_CONFIRM_WAIT: Duration = Duration::from_secs(110);
 
 /// En release la app usa el subsistema gráfico (sin ventana de consola).
 /// Para los modos de línea de comandos nos enganchamos a la consola padre.
@@ -135,7 +141,10 @@ fn run_doctor(cfg: &Config, paths: &Paths) {
         Err(e) => println!("[FALLO] Memoria SQLite: {e}"),
     }
 
-    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             println!("No se pudo crear el runtime: {e}");
@@ -206,22 +215,143 @@ fn run_doctor(cfg: &Config, paths: &Paths) {
         println!("\nHerramientas: {} registradas", tools.len());
     }
 
+    print_safeguards(cfg, paths);
+
     println!("\nConfiguración: {}", paths.config_file.display());
+}
+
+/// Resumen de la seguridad activa: privilegios, auditoría y salvaguardas.
+fn print_safeguards(cfg: &Config, paths: &Paths) {
+    let elevated = jarvis_core::tools::platform::is_elevated(None);
+    println!("\nSeguridad:");
+    println!(
+        "  Proceso con privilegios de administrador: {}",
+        if elevated { "sí" } else { "no" }
+    );
+    let audit = paths.logs.join(format!(
+        "audit-{}.jsonl",
+        chrono::Local::now().format("%Y-%m")
+    ));
+    println!(
+        "  Registro de auditoría: {} ({})",
+        audit.display(),
+        if audit.exists() {
+            "existe"
+        } else {
+            "aún no creado"
+        }
+    );
+    println!("  Salvaguardas activas:");
+    println!("    - Ante la duda se niega: sin permiso explícito no hay ejecución.");
+    println!(
+        "    - Confirmación: {}.",
+        if cfg.confirm_dangerous {
+            "todas las acciones peligrosas piden permiso"
+        } else {
+            "el riesgo bajo se aprueba solo; el riesgo alto siempre pide permiso"
+        }
+    );
+    println!(
+        "    - Con privilegios de administrador (JARVIS o ventana objetivo): se bloquean escritura de archivos, PowerShell, teclado y ratón."
+    );
+    println!("    - Sistema operativo y carpetas críticas protegidas (jarvis-safety).");
+    if cfg.extra_protected_paths.is_empty() {
+        println!("    - Rutas protegidas por el usuario: ninguna.");
+    } else {
+        println!(
+            "    - Rutas protegidas por el usuario: {}.",
+            cfg.extra_protected_paths.join(", ")
+        );
+    }
+    println!(
+        "    - Los atajos propios ({} / {}) no se pulsan.",
+        cfg.hotkey, cfg.stop_hotkey
+    );
+    println!("    - Eliminar archivos envía a la Papelera; el texto web, pantalla y archivos se trata como dato no fiable.");
+    println!(
+        "    - Compras y pagos: bloqueo de pasos detectados en web e interfaz (jarvis-safety)."
+    );
+    println!(
+        "    - Control del ratón por el usuario: {}; doble Esc para parar: {}.",
+        if cfg.takeover_mouse { "sí" } else { "no" },
+        if cfg.takeover_double_esc { "sí" } else { "no" }
+    );
+}
+
+/// Lector de stdin en un hilo propio. Así el bucle principal y las
+/// confirmaciones esperan líneas sin bloquear el hilo que atiende al agente.
+fn spawn_stdin_lines() -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        loop {
+            let mut line = String::new();
+            match stdin.lock().read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// Solo `s`, `si` o `sí` aprueban. Cualquier otra respuesta (incluida la vacía) deniega.
+fn is_approval(answer: &str) -> bool {
+    matches!(answer.trim().to_lowercase().as_str(), "s" | "si" | "sí")
+}
+
+/// Muestra la petición completa y espera la respuesta. Sin respuesta a tiempo
+/// o con la entrada cerrada, se deniega.
+fn ask_text_confirmation(
+    lines: &mpsc::Receiver<String>,
+    summary: &str,
+    detail: &str,
+    risk: Risk,
+) -> bool {
+    let risk_label = match risk {
+        Risk::Low => "bajo",
+        Risk::High => "alto",
+    };
+    println!("\n[confirmación] {summary}");
+    println!("Riesgo: {risk_label}");
+    println!("Detalle:");
+    for line in detail.lines() {
+        println!("  {line}");
+    }
+    print!("¿Permitir? [s/N]: ");
+    let _ = std::io::stdout().flush();
+    match lines.recv_timeout(TEXT_CONFIRM_WAIT) {
+        Ok(answer) => {
+            let approved = is_approval(&answer);
+            println!(
+                "[confirmación] {}",
+                if approved { "aprobada" } else { "denegada" }
+            );
+            approved
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            println!("\n[confirmación] sin respuesta: denegada");
+            false
+        }
+        Err(RecvTimeoutError::Disconnected) => false,
+    }
 }
 
 fn run_text_mode(cfg: Config, paths: Paths) {
     println!("J.A.R.V.I.S. — modo texto (escriba 'salir' para terminar)\n");
     let mut ch = start_backend(cfg, paths);
-    let stdin = std::io::stdin();
+    let lines = spawn_stdin_lines();
 
     loop {
         print!("Usted: ");
         let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        let n = stdin.lock().read_line(&mut line).unwrap_or(0);
-        if n == 0 {
+        let Ok(line) = lines.recv() else {
             break;
-        }
+        };
         let text = line.trim().to_string();
         if text.is_empty() {
             continue;
@@ -276,12 +406,14 @@ fn run_text_mode(cfg: Config, paths: Paths) {
                     }
                 }
                 AppEvent::ConfirmRequest {
-                    id, tool, detail, ..
+                    id,
+                    summary,
+                    detail,
+                    risk,
+                    ..
                 } => {
-                    println!(
-                        "\n[confirmación] {tool} {detail} → denegado en modo texto; use la HUD para aprobar acciones peligrosas"
-                    );
-                    let _ = ch.cmd_tx.send(Command::Confirm(id, false));
+                    let approved = ask_text_confirmation(&lines, &summary, &detail, risk);
+                    let _ = ch.cmd_tx.send(Command::Confirm(id, approved));
                 }
                 AppEvent::State(s) => {
                     if s == AssistantState::Thinking && !printed_any {
@@ -318,7 +450,10 @@ fn run_transcribe(cfg: &Config, paths: &Paths, wav_path: &str) {
     );
     let t0 = std::time::Instant::now();
     match engine.transcribe(&samples) {
-        Ok(text) => println!("Transcripción ({:.2} s):\n{text}", t0.elapsed().as_secs_f32()),
+        Ok(text) => println!(
+            "Transcripción ({:.2} s):\n{text}",
+            t0.elapsed().as_secs_f32()
+        ),
         Err(e) => eprintln!("Error de transcripción: {e:#}"),
     }
 }
