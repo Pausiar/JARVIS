@@ -275,9 +275,11 @@ fn run_text_mode(cfg: Config, paths: Paths) {
                         );
                     }
                 }
-                AppEvent::ConfirmRequest { id, tool, args } => {
+                AppEvent::ConfirmRequest {
+                    id, tool, detail, ..
+                } => {
                     println!(
-                        "\n[confirmación] {tool} {args} → denegado en modo texto; use la HUD para aprobar acciones peligrosas"
+                        "\n[confirmación] {tool} {detail} → denegado en modo texto; use la HUD para aprobar acciones peligrosas"
                     );
                     let _ = ch.cmd_tx.send(Command::Confirm(id, false));
                 }

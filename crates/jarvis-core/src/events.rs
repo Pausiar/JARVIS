@@ -2,6 +2,8 @@
 
 use tokio::sync::mpsc::UnboundedSender;
 
+pub use jarvis_safety::Risk;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssistantState {
     /// Presentado y esperando (wake word activo).
@@ -76,7 +78,13 @@ pub enum AppEvent {
     ConfirmRequest {
         id: u64,
         tool: String,
-        args: String,
+        /// Frase corta que describe la acción.
+        summary: String,
+        /// Argumentos o detalles completos.
+        detail: String,
+        risk: Risk,
+        /// Si puede aprobarse de viva voz.
+        voice_ok: bool,
     },
     ConfirmClosed {
         id: u64,
@@ -85,6 +93,12 @@ pub enum AppEvent {
     Level(f32),
     Providers(Vec<ProviderStatus>),
     Notice(String),
+    /// La ejecución se ha detenido (parada del usuario, toma de control...).
+    Stopped {
+        reason: String,
+    },
+    /// Las herramientas quedan bloqueadas (`true`) o se liberan.
+    ToolsLocked(bool),
 }
 
 /// Emisor clonable de eventos.

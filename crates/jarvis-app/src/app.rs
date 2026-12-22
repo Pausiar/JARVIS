@@ -294,8 +294,10 @@ impl JarvisApp {
                 AppEvent::Status(s) => self.status_line = s,
                 AppEvent::Error(e) => self.toast(e, true),
                 AppEvent::Notice(n) => self.toast(n, false),
-                AppEvent::ConfirmRequest { id, tool, args } => {
-                    self.confirm = Some((id, tool, args));
+                AppEvent::ConfirmRequest {
+                    id, tool, detail, ..
+                } => {
+                    self.confirm = Some((id, tool, detail));
                 }
                 AppEvent::ConfirmClosed { id } => {
                     if self.confirm.as_ref().map(|c| c.0 == id).unwrap_or(false) {
@@ -304,6 +306,8 @@ impl JarvisApp {
                 }
                 AppEvent::Providers(list) => self.providers = list,
                 AppEvent::Level(_) => {}
+                AppEvent::Stopped { reason } => self.toast(reason, false),
+                AppEvent::ToolsLocked(_) => {}
             }
         }
     }

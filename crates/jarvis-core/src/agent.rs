@@ -2,7 +2,7 @@
 //! peligrosas y uso de la memoria.
 
 use crate::config::Config;
-use crate::events::{AppEvent, AssistantState, Events};
+use crate::events::{AppEvent, AssistantState, Events, Risk};
 use crate::llm::{ChatMessage, LlmError, Router, ToolCall};
 use crate::memory::Memory;
 use crate::text::{month_name, truncate_chars, weekday_name};
@@ -43,7 +43,10 @@ impl ConfirmBroker {
         events.emit(AppEvent::ConfirmRequest {
             id,
             tool: tool.to_string(),
-            args: truncate_chars(&args.to_string(), 300),
+            summary: format!("Ejecutar {tool}"),
+            detail: truncate_chars(&args.to_string(), 300),
+            risk: Risk::High,
+            voice_ok: false,
         });
         let result = match tokio::time::timeout(Duration::from_secs(120), rx).await {
             Ok(Ok(approved)) => approved,
