@@ -11,7 +11,9 @@ use jarvis_core::llm::Router;
 use jarvis_core::memory::Memory;
 use jarvis_core::text::{normalize, normalize_command, truncate_chars, SentenceSplitter};
 use jarvis_core::tools::build_registry;
-use jarvis_voice::{spawn_capture, spawn_tts, Segmenter, TtsHandle, TtsSettings, VadConfig, VadEvent, WhisperEngine};
+use jarvis_voice::{
+    spawn_capture, spawn_tts, Segmenter, TtsHandle, TtsSettings, VadConfig, VadEvent, WhisperEngine,
+};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -268,7 +270,10 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
     let backend_thread = std::thread::Builder::new()
         .name("jarvis-backend".into())
         .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
                 Ok(rt) => rt,
                 Err(e) => {
                     tracing::error!("No se pudo crear el runtime: {e}");
@@ -531,7 +536,8 @@ fn apply_config(core: &Arc<Core>, mut new_cfg: Config) {
     *core.cfg.write().unwrap() = Arc::new(new_cfg.clone());
 
     // Voz y TTS.
-    core.tts_enabled.store(new_cfg.tts_enabled, Ordering::SeqCst);
+    core.tts_enabled
+        .store(new_cfg.tts_enabled, Ordering::SeqCst);
     core.wake_enabled
         .store(new_cfg.wake_word_enabled, Ordering::SeqCst);
     if !new_cfg.tts_enabled {
@@ -567,8 +573,9 @@ fn apply_config(core: &Arc<Core>, mut new_cfg: Config) {
     }
 
     tracing::info!("Configuración actualizada desde la interfaz");
-    core.events
-        .emit(AppEvent::Notice("Configuración guardada y aplicada.".into()));
+    core.events.emit(AppEvent::Notice(
+        "Configuración guardada y aplicada.".into(),
+    ));
     recheck_providers(core);
 }
 
@@ -601,7 +608,8 @@ fn start_mic(core: &Arc<Core>, announce: bool) {
     );
     core.mic_available.store(true, Ordering::SeqCst);
     if announce {
-        core.events.emit(AppEvent::Notice("Micrófono activado.".into()));
+        core.events
+            .emit(AppEvent::Notice("Micrófono activado.".into()));
     }
 }
 
@@ -644,8 +652,19 @@ fn phrase_words(text: &str, wake: &str) -> String {
 fn is_stop_phrase(words: &str) -> bool {
     matches!(
         words,
-        "callate" | "silencio" | "para" | "detente" | "stop" | "basta" | "chiton" | "shh"
-            | "quieto" | "quieta" | "deja de hablar" | "para de hablar" | "stop talking"
+        "callate"
+            | "silencio"
+            | "para"
+            | "detente"
+            | "stop"
+            | "basta"
+            | "chiton"
+            | "shh"
+            | "quieto"
+            | "quieta"
+            | "deja de hablar"
+            | "para de hablar"
+            | "stop talking"
     )
 }
 
@@ -759,7 +778,9 @@ fn handle_input(core: &Arc<Core>, text: String, from_voice: bool, echo: bool) {
             .status("No acepto confirmaciones mientras hablo; repítala."),
         Route::NothingToConfirm => core.events.status("No hay nada que confirmar."),
         Route::Steer => {
-            let Some(ctl) = core.current_turn() else { return };
+            let Some(ctl) = core.current_turn() else {
+                return;
+            };
             if from_voice {
                 core.events.emit(AppEvent::Transcript(text.clone()));
             }
@@ -861,9 +882,7 @@ async fn forward_events(
             .is_some_and(|c| c.cancel.load(Ordering::SeqCst))
     };
     while let Some(ev) = internal_rx.recv().await {
-        let voice = tts
-            .as_ref()
-            .filter(|_| tts_enabled.load(Ordering::Relaxed));
+        let voice = tts.as_ref().filter(|_| tts_enabled.load(Ordering::Relaxed));
         match &ev {
             AppEvent::ConfirmRequest { id, .. } => {
                 confirming.lock().unwrap().insert(*id);
@@ -956,7 +975,11 @@ fn load_voice_engine(
     }
 }
 
-fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f32>>, preload: bool) {
+fn spawn_voice_worker(
+    core: Arc<Core>,
+    audio_rx: std::sync::mpsc::Receiver<Vec<f32>>,
+    preload: bool,
+) {
     let events = core.events.clone();
     let wake_enabled = core.wake_enabled.clone();
     let ptt = core.ptt.clone();
@@ -1078,9 +1101,8 @@ fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f
                             tracing::info!("Voz → {text}");
                             let norm = normalize(&text);
                             let has_wake = wake_match(&norm, &wake);
-                            let in_window = awaiting_until
-                                .map(|t| Instant::now() < t)
-                                .unwrap_or(false);
+                            let in_window =
+                                awaiting_until.map(|t| Instant::now() < t).unwrap_or(false);
                             let send = |t: String| {
                                 let _ = cmd_tx.send(Command::VoiceTranscript(t, echo));
                             };
@@ -1184,7 +1206,9 @@ fn strip_wake(text: &str, wake: &str) -> String {
         out.push(w);
     }
     out.join(" ")
-        .trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ';' | '!' | '¿' | '?' | '¡') || c.is_whitespace())
+        .trim_matches(|c: char| {
+            matches!(c, ',' | '.' | ':' | ';' | '!' | '¿' | '?' | '¡') || c.is_whitespace()
+        })
         .to_string()
 }
 
@@ -1206,7 +1230,10 @@ mod tests {
     fn strips_wake_word_preserving_command() {
         assert_eq!(strip_wake("Jarvis, abre Chrome", "jarvis"), "abre Chrome");
         assert_eq!(strip_wake("Jarvis", "jarvis"), "");
-        assert_eq!(strip_wake("oye Jarvis dime la hora", "jarvis"), "oye dime la hora");
+        assert_eq!(
+            strip_wake("oye Jarvis dime la hora", "jarvis"),
+            "oye dime la hora"
+        );
     }
 
     fn words(text: &str) -> String {
@@ -1215,20 +1242,41 @@ mod tests {
 
     #[test]
     fn recognizes_stop_phrases() {
-        for t in ["¡Cállate!", "Silencio.", "Para.", "Jarvis, para", "para, Jarvis", "deja de hablar"] {
+        for t in [
+            "¡Cállate!",
+            "Silencio.",
+            "Para.",
+            "Jarvis, para",
+            "para, Jarvis",
+            "deja de hablar",
+        ] {
             assert!(is_stop_phrase(&words(t)), "{t}");
         }
-        for t in ["abre la calculadora", "para mañana a las ocho", "dile que se calle"] {
+        for t in [
+            "abre la calculadora",
+            "para mañana a las ocho",
+            "dile que se calle",
+        ] {
             assert!(!is_stop_phrase(&words(t)), "{t}");
         }
     }
 
     #[test]
     fn classifies_confirmation_phrases() {
-        for t in ["Sí, confirmo.", "Confirmo", "confirmar", "Jarvis, sí confirmo"] {
+        for t in [
+            "Sí, confirmo.",
+            "Confirmo",
+            "confirmar",
+            "Jarvis, sí confirmo",
+        ] {
             assert!(is_confirm_phrase(&words(t)), "{t}");
         }
-        for t in ["sí", "no confirmo", "confirmo que no", "sí, confirmo la reserva"] {
+        for t in [
+            "sí",
+            "no confirmo",
+            "confirmo que no",
+            "sí, confirmo la reserva",
+        ] {
             assert!(!is_confirm_phrase(&words(t)), "{t}");
         }
         assert!(is_deny_phrase(&words("No.")));
@@ -1251,7 +1299,10 @@ mod tests {
         assert_eq!(r("no", false, false, false, false), Route::NewTurn);
         assert_eq!(r("sí, confirmo", true, false, true, true), Route::Approve);
         assert_eq!(r("sí, confirmo", true, true, true, true), Route::IgnoreEcho);
-        assert_eq!(r("confirmo", true, false, true, false), Route::NothingToConfirm);
+        assert_eq!(
+            r("confirmo", true, false, true, false),
+            Route::NothingToConfirm
+        );
         // Escrito no aprueba nada: hace falta el clic.
         assert_eq!(r("confirmo", false, false, true, true), Route::Steer);
     }
