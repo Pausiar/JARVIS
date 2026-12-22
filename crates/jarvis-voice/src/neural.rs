@@ -5,7 +5,7 @@ use crate::audio::Resampler;
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -119,7 +119,7 @@ pub fn ensure_neural_model(
     std::fs::create_dir_all(dir.join("voice_styles")).context("crear carpeta de voces")?;
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(20))
-        .user_agent("JARVIS/1.1.6")
+        .user_agent(concat!("JARVIS/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("cliente HTTP")?;
     for (i, rel) in MODEL_FILES.iter().enumerate() {
@@ -226,14 +226,50 @@ impl NeuralEngine {
     }
 }
 
+/// Decisión de la cola de voz: algo pedido en la generación `item` solo sigue
+/// vigente si no ha habido ningún `stop()` desde entonces.
+pub(crate) fn is_current(item: u64, current: u64) -> bool {
+    item == current
+}
+
+#[derive(Default)]
 struct PlayBuffer {
     samples: Vec<f32>,
     pos: usize,
+    /// Generación de parada a la que pertenecen las muestras.
+    generation: u64,
+}
+
+impl PlayBuffer {
+    /// Vacía la cola si sus muestras son anteriores al último `stop()`.
+    fn discard_if_stale(&mut self, current: u64) {
+        if !is_current(self.generation, current) {
+            self.samples.clear();
+            self.pos = 0;
+            self.generation = current;
+        }
+    }
+
+    /// Añade muestras de la generación `item`; devuelve `false` si ya caducaron.
+    fn push(&mut self, pcm: &[f32], item: u64, current: u64) -> bool {
+        self.discard_if_stale(current);
+        if !is_current(item, current) {
+            return false;
+        }
+        if self.pos >= self.samples.len() {
+            self.samples.clear();
+            self.pos = 0;
+        }
+        self.samples.extend_from_slice(pcm);
+        true
+    }
 }
 
 struct SharedPlayback {
     buf: Mutex<PlayBuffer>,
     active: AtomicBool,
+    /// Contador de paradas, compartido con el `TtsHandle`.
+    stop_generation: Arc<AtomicU64>,
 }
 
 /// Salida de audio para la voz neuronal: cola de muestras mono al ritmo del
@@ -248,6 +284,14 @@ pub struct AudioPlayer {
 
 impl AudioPlayer {
     pub fn new(in_rate: u32) -> Result<Self> {
+        Self::with_stop_generation(in_rate, Arc::default())
+    }
+
+    /// Como `new`, pero calla en cuanto cambia `stop_generation`.
+    pub(crate) fn with_stop_generation(
+        in_rate: u32,
+        stop_generation: Arc<AtomicU64>,
+    ) -> Result<Self> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         use cpal::SampleFormat;
 
@@ -268,11 +312,9 @@ impl AudioPlayer {
         let channels = (config.channels as usize).max(1);
 
         let shared = Arc::new(SharedPlayback {
-            buf: Mutex::new(PlayBuffer {
-                samples: Vec::new(),
-                pos: 0,
-            }),
+            buf: Mutex::new(PlayBuffer::default()),
             active: AtomicBool::new(false),
+            stop_generation,
         });
 
         macro_rules! build_out {
@@ -283,6 +325,7 @@ impl AudioPlayer {
                     config.clone(),
                     move |data: &mut [$t], _| {
                         let mut g = sh.buf.lock().unwrap_or_else(|e| e.into_inner());
+                        g.discard_if_stale(sh.stop_generation.load(Ordering::SeqCst));
                         let len = g.samples.len();
                         let mut pos = g.pos;
                         for frame in data.chunks_mut(channels) {
@@ -362,6 +405,12 @@ impl AudioPlayer {
 
     /// Encola PCM mono a `in_rate`; se re-muestrea al ritmo del altavoz si hace falta.
     pub fn enqueue(&self, pcm: &[f32]) {
+        self.enqueue_for(pcm, self.shared.stop_generation.load(Ordering::SeqCst));
+    }
+
+    /// Como `enqueue`, pero descarta el audio si hubo un `stop()` después de
+    /// la generación `item`.
+    pub(crate) fn enqueue_for(&self, pcm: &[f32], item: u64) {
         if pcm.is_empty() {
             return;
         }
@@ -372,13 +421,10 @@ impl AudioPlayer {
             pcm.to_vec()
         };
         let mut g = self.shared.buf.lock().unwrap_or_else(|e| e.into_inner());
-        if g.pos >= g.samples.len() {
-            g.samples.clear();
-            g.pos = 0;
+        let current = self.shared.stop_generation.load(Ordering::SeqCst);
+        if g.push(&out, item, current) {
+            self.shared.active.store(true, Ordering::Relaxed);
         }
-        g.samples.extend_from_slice(&out);
-        drop(g);
-        self.shared.active.store(true, Ordering::Relaxed);
     }
 
     /// Vacía la cola y corta la reproducción al instante.
@@ -409,6 +455,27 @@ mod tests {
         assert_eq!(neural_language("ES"), "es");
         assert_eq!(neural_language("ca"), "na");
         assert_eq!(neural_language("en-US"), "na");
+    }
+
+    #[test]
+    fn stop_invalidates_older_items() {
+        assert!(is_current(3, 3));
+        assert!(!is_current(2, 3));
+    }
+
+    #[test]
+    fn play_buffer_drops_stale_audio() {
+        let mut b = PlayBuffer::default();
+        assert!(b.push(&[0.1, 0.2], 0, 0));
+        // Tras un stop(), lo encolado se descarta y lo atrasado no entra.
+        b.discard_if_stale(1);
+        assert!(b.samples.is_empty());
+        assert!(!b.push(&[0.3], 0, 1));
+        assert!(b.samples.is_empty());
+        // Lo pedido después del stop() sí suena y se acumula.
+        assert!(b.push(&[0.4], 1, 1));
+        assert!(b.push(&[0.5], 1, 1));
+        assert_eq!(b.samples, vec![0.4, 0.5]);
     }
 
     #[test]

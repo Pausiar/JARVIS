@@ -6,11 +6,11 @@
 //! (modelo ausente sin internet, altavoz ocupado...), se usa el del sistema.
 
 use crate::neural::{
-    ensure_neural_model, neural_model_dir, neural_model_present, AudioPlayer, NeuralEngine,
-    DEFAULT_NEURAL_VOICE, MODEL_DOWNLOAD_MB,
+    ensure_neural_model, is_current, neural_model_dir, neural_model_present, AudioPlayer,
+    NeuralEngine, DEFAULT_NEURAL_VOICE, MODEL_DOWNLOAD_MB,
 };
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,10 +38,13 @@ pub struct TtsHandle {
     tx: Sender<TtsCommand>,
     worker: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
     cancel: Arc<AtomicBool>,
+    /// Sube con cada `stop()`; invalida todo lo pedido antes.
+    stop_generation: Arc<AtomicU64>,
 }
 
 enum TtsCommand {
-    Speak(String),
+    /// Frase y generación de parada en la que se pidió.
+    Speak(String, u64),
     Stop,
     /// Cambia motor, velocidad, voz e idioma sin reiniciar el hilo de voz.
     Update(TtsSettings),
@@ -50,10 +53,13 @@ enum TtsCommand {
 
 impl TtsHandle {
     pub fn speak(&self, text: impl Into<String>) {
-        let _ = self.tx.send(TtsCommand::Speak(text.into()));
+        let generation = self.stop_generation.load(Ordering::SeqCst);
+        let _ = self.tx.send(TtsCommand::Speak(text.into(), generation));
     }
 
     pub fn stop(&self) {
+        // Primero el contador: el audio calla ya, aunque el hilo esté sintetizando.
+        self.stop_generation.fetch_add(1, Ordering::SeqCst);
         let _ = self.tx.send(TtsCommand::Stop);
     }
 
@@ -67,7 +73,7 @@ impl TtsHandle {
     /// brusca mientras carga).
     pub fn shutdown(&self) {
         self.cancel.store(true, Ordering::SeqCst);
-        let _ = self.tx.send(TtsCommand::Stop);
+        self.stop();
         let _ = self.tx.send(TtsCommand::Shutdown);
         let handle = self.worker.lock().ok().and_then(|mut g| g.take());
         if let Some(h) = handle {
@@ -88,16 +94,30 @@ pub fn spawn_tts(
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_worker = cancel.clone();
+    let stop_generation = Arc::new(AtomicU64::new(0));
+    let stop_generation_worker = stop_generation.clone();
     let worker = Arc::new(Mutex::new(None));
     let worker_slot = worker.clone();
     let thread = std::thread::Builder::new()
         .name("jarvis-tts".into())
         .spawn(move || {
-            run_worker(rx, settings, on_speaking, on_status, cancel_worker);
+            run_worker(
+                rx,
+                settings,
+                on_speaking,
+                on_status,
+                cancel_worker,
+                stop_generation_worker,
+            );
         })
         .ok()?;
     *worker_slot.lock().unwrap() = Some(thread);
-    Some(TtsHandle { tx, worker, cancel })
+    Some(TtsHandle {
+        tx,
+        worker,
+        cancel,
+        stop_generation,
+    })
 }
 
 struct NeuralRuntime {
@@ -114,7 +134,12 @@ enum NeuralState {
 
 type StatusFn = Arc<dyn Fn(String) + Send + Sync>;
 
-fn load_neural(settings: &TtsSettings, on_status: &StatusFn, cancel: &AtomicBool) -> NeuralState {
+fn load_neural(
+    settings: &TtsSettings,
+    on_status: &StatusFn,
+    cancel: &AtomicBool,
+    stop_generation: &Arc<AtomicU64>,
+) -> NeuralState {
     let root = &settings.models_root;
     if !neural_model_present(root) {
         on_status(format!(
@@ -129,7 +154,7 @@ fn load_neural(settings: &TtsSettings, on_status: &StatusFn, cancel: &AtomicBool
     match NeuralEngine::load(&neural_model_dir(root)) {
         Ok(engine) => {
             let sr = engine.sample_rate();
-            match AudioPlayer::new(sr) {
+            match AudioPlayer::with_stop_generation(sr, stop_generation.clone()) {
                 Ok(player) => {
                     let name = player.device_name().to_string();
                     tracing::info!("Voz neuronal lista (Supertonic 3, {sr} Hz, altavoz: {name})");
@@ -179,16 +204,16 @@ fn run_worker(
     on_speaking: Arc<dyn Fn(bool) + Send + Sync>,
     on_status: StatusFn,
     cancel: Arc<AtomicBool>,
+    stop_generation: Arc<AtomicU64>,
 ) {
     let mut neural = NeuralState::Unloaded;
     let mut system: Option<SystemEngine> = None;
     let mut system_tried = false;
-    let mut stop_gen: u64 = 0;
     let mut speaking = false;
 
     // Precarga en segundo plano si el modelo ya está descargado.
     if settings.use_neural() && neural_model_present(&settings.models_root) {
-        neural = load_neural(&settings, &on_status, &cancel);
+        neural = load_neural(&settings, &on_status, &cancel, &stop_generation);
         if cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -204,7 +229,13 @@ fn run_worker(
             break;
         }
         match rx.recv_timeout(Duration::from_millis(90)) {
-            Ok(TtsCommand::Speak(text)) => {
+            Ok(TtsCommand::Speak(text, generation)) => {
+                // Se vuelve a consultar tras cada paso lento: `stop()` llega
+                // desde otro hilo mientras este está ocupado.
+                let current = || is_current(generation, stop_generation.load(Ordering::SeqCst));
+                if !current() {
+                    continue;
+                }
                 let clean = jarvis_core::text::for_speech(&text);
                 if clean.is_empty() {
                     continue;
@@ -213,7 +244,7 @@ fn run_worker(
                 if settings.use_neural() {
                     if matches!(neural, NeuralState::Unloaded) {
                         on_status("Preparando la voz neuronal…".into());
-                        neural = load_neural(&settings, &on_status, &cancel);
+                        neural = load_neural(&settings, &on_status, &cancel, &stop_generation);
                         if cancel.load(Ordering::Relaxed) {
                             break;
                         }
@@ -222,13 +253,15 @@ fn run_worker(
                                 "Voz neuronal no disponible ({e}); se usará la voz del sistema."
                             ));
                         }
+                        if !current() {
+                            continue;
+                        }
                     }
                     if let NeuralState::Ready(rt) = &neural {
                         if !speaking {
                             speaking = true;
                             on_speaking(true);
                         }
-                        let gen = stop_gen;
                         match rt.engine.synthesize(
                             &clean,
                             &settings.voice,
@@ -236,9 +269,7 @@ fn run_worker(
                             &settings.language,
                         ) {
                             Ok(pcm) => {
-                                if gen == stop_gen {
-                                    rt.player.enqueue(&pcm);
-                                }
+                                rt.player.enqueue_for(&pcm, generation);
                                 handled = true;
                             }
                             Err(e) => {
@@ -250,7 +281,7 @@ fn run_worker(
                         }
                     }
                 }
-                if !handled {
+                if !handled && current() {
                     if !system_tried {
                         system_tried = true;
                         system = new_system(&settings, &on_status);
@@ -259,51 +290,31 @@ fn run_worker(
                         if let Err(e) = sys.speak(&clean) {
                             tracing::warn!("Error TTS del sistema: {e}");
                         }
+                        // `speak` sintetiza de forma bloqueante en WinRT.
+                        if !current() {
+                            sys.stop();
+                        }
                     }
                 }
             }
             Ok(TtsCommand::Stop) => {
-                stop_gen = stop_gen.wrapping_add(1);
+                // Las frases pendientes caducan solas por su generación; las
+                // pedidas después del `stop()` se conservan.
                 if let NeuralState::Ready(rt) = &neural {
                     rt.player.clear();
                 }
                 if let Some(sys) = system.as_mut() {
                     sys.stop();
-                }
-                // Descartar frases pendientes de decir.
-                let mut shutdown = false;
-                while let Ok(cmd) = rx.try_recv() {
-                    match cmd {
-                        TtsCommand::Speak(_) | TtsCommand::Stop => {}
-                        TtsCommand::Update(new) => {
-                            apply_update(new, &mut settings, &mut neural, &mut system)
-                        }
-                        TtsCommand::Shutdown => {
-                            shutdown = true;
-                            break;
-                        }
-                    }
                 }
                 if speaking {
                     speaking = false;
                     on_speaking(false);
                 }
-                if shutdown {
-                    break;
-                }
             }
             Ok(TtsCommand::Update(new)) => {
                 apply_update(new, &mut settings, &mut neural, &mut system);
             }
-            Ok(TtsCommand::Shutdown) => {
-                if let NeuralState::Ready(rt) = &neural {
-                    rt.player.clear();
-                }
-                if let Some(sys) = system.as_mut() {
-                    sys.stop();
-                }
-                break;
-            }
+            Ok(TtsCommand::Shutdown) => break,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -314,6 +325,10 @@ fn run_worker(
             speaking = now;
             on_speaking(now);
         }
+    }
+    // También al salir por `cancel`: no dejar la voz del sistema sonando.
+    if let Some(sys) = system.as_mut() {
+        sys.stop();
     }
 }
 
