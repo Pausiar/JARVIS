@@ -2,21 +2,24 @@
 //! estado del sistema, confirmaciones y ajustes.
 
 use crate::backend::{BackendChannels, BackendJoin, Command};
+use chrono::Datelike;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Pos2, RichText,
     ScrollArea, Sense, Stroke, Ui, Vec2,
 };
-use chrono::Datelike;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use jarvis_core::config::{Config, Paths};
-use jarvis_core::events::{AppEvent, AssistantState, ProviderStatus};
+use jarvis_core::events::{AppEvent, AssistantState, ProviderStatus, Risk};
 use jarvis_core::text::{month_name, truncate_chars, weekday_name};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sysinfo::{Disks, System};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
+/// Plazo tras mostrar una confirmación antes de poder pulsar «Permitir».
+const CONFIRM_ARM: Duration = Duration::from_millis(700);
 
 // ── Paleta Arc Reactor ──────────────────────────────────────────
 const BG: Color32 = Color32::from_rgb(6, 9, 14);
@@ -30,6 +33,7 @@ const MUTED: Color32 = Color32::from_rgb(110, 130, 155);
 const USER_BG: Color32 = Color32::from_rgb(18, 34, 52);
 const WARN: Color32 = Color32::from_rgb(255, 125, 90);
 const GOOD: Color32 = Color32::from_rgb(70, 230, 160);
+const DANGER: Color32 = Color32::from_rgb(235, 55, 70);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
@@ -67,8 +71,29 @@ enum Action {
     None,
     Send,
     Interrupt,
+    Panic,
+    Unlock,
     ToggleTts,
     ToggleMic,
+}
+
+/// Confirmación pendiente de decisión del usuario.
+#[derive(Clone)]
+struct PendingConfirm {
+    id: u64,
+    tool: String,
+    summary: String,
+    detail: String,
+    risk: Risk,
+    voice_ok: bool,
+    shown_at: Instant,
+}
+
+/// Atajo global registrado y su especificación normalizada.
+#[derive(Default)]
+struct HotkeySlot {
+    hk: Option<HotKey>,
+    spec: Option<String>,
 }
 
 pub struct JarvisApp {
@@ -78,15 +103,19 @@ pub struct JarvisApp {
     level: Arc<AtomicU32>,
     tts_enabled: Arc<AtomicBool>,
     wake_enabled: Arc<AtomicBool>,
+    /// Hay una tarea en curso (lo lleva el backend, no el estado visible).
+    busy: Arc<AtomicBool>,
+    /// Herramientas bloqueadas por la parada de emergencia.
+    locked: Arc<AtomicBool>,
     cfg: Config,
     paths: Paths,
 
     messages: Vec<ChatMsg>,
-    awaiting_placeholder: bool,
     status_line: String,
     providers: Vec<ProviderStatus>,
     toasts: Vec<Toast>,
-    confirm: Option<(u64, String, String)>,
+    /// Confirmaciones en cola; se muestra la primera.
+    confirms: Vec<PendingConfirm>,
 
     input: String,
     focus_input: bool,
@@ -104,10 +133,35 @@ pub struct JarvisApp {
     last_metrics: Instant,
 
     hotkey_manager: Option<GlobalHotKeyManager>,
-    registered_hotkey: Option<HotKey>,
-    registered_hotkey_spec: Option<String>,
+    /// Mostrar/ocultar el HUD.
+    hotkey_show: HotkeySlot,
+    /// Detener la tarea (envía `Command::Interrupt`).
+    hotkey_stop: HotkeySlot,
+    capture_excluded: bool,
     visible: bool,
     backend_join: Option<BackendJoin>,
+}
+
+/// Registra `spec` en `slot`, liberando antes el atajo anterior.
+fn bind_hotkey(
+    manager: &GlobalHotKeyManager,
+    slot: &mut HotkeySlot,
+    spec: &str,
+) -> Result<(), String> {
+    let spec_norm = spec.trim().to_lowercase();
+    if slot.spec.as_deref() == Some(spec_norm.as_str()) {
+        return Ok(());
+    }
+    if let Some(old) = slot.hk.take() {
+        let _ = manager.unregister(old);
+    }
+    slot.spec = None;
+    let hk = parse_hotkey(&spec_norm).ok_or_else(|| "formato no válido".to_string())?;
+    manager.register(hk).map_err(|e| e.to_string())?;
+    tracing::info!("Atajo global registrado: {spec_norm}");
+    slot.hk = Some(hk);
+    slot.spec = Some(spec_norm);
+    Ok(())
 }
 
 impl JarvisApp {
@@ -115,19 +169,14 @@ impl JarvisApp {
         configure_style(&cc.egui_ctx);
 
         let hotkey_manager = GlobalHotKeyManager::new().ok();
-        let mut registered_hotkey = None;
-        let mut registered_hotkey_spec = None;
+        let mut hotkey_show = HotkeySlot::default();
+        let mut hotkey_stop = HotkeySlot::default();
         if let Some(m) = &hotkey_manager {
-            match parse_hotkey(&ch.cfg.hotkey) {
-                Some(hk) => match m.register(hk) {
-                    Ok(_) => {
-                        tracing::info!("Atajo global registrado: {}", ch.cfg.hotkey);
-                        registered_hotkey = Some(hk);
-                        registered_hotkey_spec = Some(ch.cfg.hotkey.trim().to_lowercase());
-                    }
-                    Err(e) => tracing::warn!("No se pudo registrar el atajo global: {e}"),
-                },
-                None => tracing::warn!("Atajo no válido en config: '{}'", ch.cfg.hotkey),
+            if let Err(e) = bind_hotkey(m, &mut hotkey_show, &ch.cfg.hotkey) {
+                tracing::warn!("Atajo global «{}»: {e}", ch.cfg.hotkey);
+            }
+            if let Err(e) = bind_hotkey(m, &mut hotkey_stop, &ch.cfg.stop_hotkey) {
+                tracing::warn!("Atajo de parada «{}»: {e}", ch.cfg.stop_hotkey);
             }
         }
 
@@ -150,6 +199,8 @@ impl JarvisApp {
             level: ch.level,
             tts_enabled: ch.tts_enabled,
             wake_enabled: ch.wake_enabled,
+            busy: ch.busy,
+            locked: ch.locked,
             cfg: ch.cfg,
             paths: ch.paths,
             backend_join: Some(ch.join),
@@ -159,11 +210,10 @@ impl JarvisApp {
                 tools: vec![],
                 streaming: false,
             }],
-            awaiting_placeholder: false,
             status_line: String::new(),
             providers: vec![],
             toasts: vec![],
-            confirm: None,
+            confirms: vec![],
             input: String::new(),
             focus_input: true,
             show_settings: false,
@@ -178,8 +228,9 @@ impl JarvisApp {
             disks_text: String::new(),
             last_metrics: Instant::now() - Duration::from_secs(5),
             hotkey_manager,
-            registered_hotkey,
-            registered_hotkey_spec,
+            hotkey_show,
+            hotkey_stop,
+            capture_excluded: false,
             visible: true,
         }
     }
@@ -241,18 +292,15 @@ impl JarvisApp {
     fn drain_events(&mut self) {
         while let Ok(ev) = self.events_rx.try_recv() {
             match ev {
-                AppEvent::State(s) => {
-                    match s {
-                        AssistantState::Thinking => self.ensure_placeholder(),
-                        AssistantState::Recording => self.ptt = true,
-                        AssistantState::Idle => self.awaiting_placeholder = false,
-                        _ => {}
-                    }
-                }
-                AppEvent::Transcript(text) => {
-                    self.messages.push(ChatMsg::user(&text));
-                    self.awaiting_placeholder = true;
-                }
+                AppEvent::State(s) => match s {
+                    AssistantState::Thinking => self.ensure_placeholder(),
+                    AssistantState::Recording => self.ptt = true,
+                    // Al volver a reposo no queda grabación pendiente: la siguiente
+                    // pulsación de «Hablar» debe grabar, no cancelar.
+                    AssistantState::Idle => self.ptt = false,
+                    _ => {}
+                },
+                AppEvent::Transcript(text) => self.push_user(&text),
                 AppEvent::Delta(d) => {
                     self.ensure_placeholder();
                     if let Some(last) = self.messages.last_mut() {
@@ -264,7 +312,6 @@ impl JarvisApp {
                     tools,
                     cancelled,
                 } => {
-                    self.awaiting_placeholder = false;
                     let has_streaming = self
                         .messages
                         .last()
@@ -295,21 +342,49 @@ impl JarvisApp {
                 AppEvent::Error(e) => self.toast(e, true),
                 AppEvent::Notice(n) => self.toast(n, false),
                 AppEvent::ConfirmRequest {
-                    id, tool, detail, ..
+                    id,
+                    tool,
+                    summary,
+                    detail,
+                    risk,
+                    voice_ok,
                 } => {
-                    self.confirm = Some((id, tool, detail));
-                }
-                AppEvent::ConfirmClosed { id } => {
-                    if self.confirm.as_ref().map(|c| c.0 == id).unwrap_or(false) {
-                        self.confirm = None;
+                    if !self.confirms.iter().any(|c| c.id == id) {
+                        self.confirms.push(PendingConfirm {
+                            id,
+                            tool,
+                            summary,
+                            detail,
+                            risk,
+                            voice_ok,
+                            shown_at: Instant::now(),
+                        });
                     }
                 }
+                // Resuelta o cerrada (el backend deniega al cerrarla): sale de la pantalla.
+                AppEvent::ConfirmClosed { id } => self.confirms.retain(|c| c.id != id),
                 AppEvent::Providers(list) => self.providers = list,
                 AppEvent::Level(_) => {}
                 AppEvent::Stopped { reason } => self.toast(reason, false),
+                // El estado real está en el indicador compartido `locked`.
                 AppEvent::ToolsLocked(_) => {}
             }
         }
+    }
+
+    /// Añade un mensaje del usuario. Si el asistente está escribiendo, va antes de
+    /// su burbuja para que la respuesta siga en su sitio.
+    fn push_user(&mut self, text: &str) {
+        let streaming_last = self
+            .messages
+            .last()
+            .is_some_and(|m| m.role == Role::Assistant && m.streaming);
+        let at = if streaming_last {
+            self.messages.len() - 1
+        } else {
+            self.messages.len()
+        };
+        self.messages.insert(at, ChatMsg::user(text));
     }
 
     fn ensure_placeholder(&mut self) {
@@ -328,15 +403,21 @@ impl JarvisApp {
         }
     }
 
+    /// Envía lo escrito. Con una tarea en curso es una indicación (`Steer`) que
+    /// el agente recoge en su siguiente paso; si no, es una orden nueva.
     fn send_typed(&mut self) {
         let text = self.input.trim().to_string();
-        if text.is_empty() || self.state_now() == AssistantState::Thinking {
+        if text.is_empty() {
             return;
         }
         self.input.clear();
-        self.messages.push(ChatMsg::user(&text));
-        self.awaiting_placeholder = true;
-        let _ = self.cmd_tx.send(Command::Ask(text));
+        self.push_user(&text);
+        let cmd = if self.busy.load(Ordering::SeqCst) {
+            Command::Steer(text)
+        } else {
+            Command::Ask(text)
+        };
+        let _ = self.cmd_tx.send(cmd);
         self.focus_input = true;
     }
 
@@ -354,7 +435,8 @@ impl JarvisApp {
                 ui.horizontal(|ui| {
                     // Logotipo: barra + título
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(4.0, 38.0), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(2), ACCENT);
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(2), ACCENT);
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.label(
@@ -384,11 +466,7 @@ impl JarvisApp {
                         }
                         ui.add_space(6.0);
                         if self.providers.is_empty() {
-                            chip(
-                                ui,
-                                &format!("IA · {}", ai_mode_label(&self.cfg)),
-                                MUTED,
-                            );
+                            chip(ui, &format!("IA · {}", ai_mode_label(&self.cfg)), MUTED);
                         } else {
                             let providers = self.providers.clone();
                             for p in providers {
@@ -433,7 +511,8 @@ impl JarvisApp {
                     Vec2::new(ui.available_width(), size),
                     Layout::centered_and_justified(egui::Direction::TopDown),
                     |ui| {
-                        let (resp, painter) = ui.allocate_painter(Vec2::splat(size), Sense::hover());
+                        let (resp, painter) =
+                            ui.allocate_painter(Vec2::splat(size), Sense::hover());
                         draw_reactor(&painter, resp.rect, t, state, level);
                     },
                 );
@@ -445,7 +524,12 @@ impl JarvisApp {
                         AssistantState::Thinking => ACCENT,
                         AssistantState::Speaking => GOOD,
                     };
-                    ui.label(RichText::new(state.label()).size(15.0).strong().color(color));
+                    ui.label(
+                        RichText::new(state.label())
+                            .size(15.0)
+                            .strong()
+                            .color(color),
+                    );
                     let hint = match state {
                         AssistantState::Idle => {
                             if !cfg.mic_enabled {
@@ -457,7 +541,9 @@ impl JarvisApp {
                             }
                         }
                         AssistantState::Listening => "Esperando su orden…".to_string(),
-                        AssistantState::Recording => "Grabando… pulse Hablar para cancelar".to_string(),
+                        AssistantState::Recording => {
+                            "Grabando… pulse Hablar para cancelar".to_string()
+                        }
                         AssistantState::Thinking => {
                             if status_line.is_empty() {
                                 "Procesando…".to_string()
@@ -465,7 +551,10 @@ impl JarvisApp {
                                 truncate_chars(&status_line, 44)
                             }
                         }
-                        AssistantState::Speaking => "Diga «Jarvis» para interrumpir".to_string(),
+                        AssistantState::Speaking => format!(
+                            "Diga «{}», «para», «cállate» o «silencio» para interrumpir",
+                            cfg.wake_word
+                        ),
                     };
                     ui.label(RichText::new(hint).size(11.0).color(MUTED));
                 });
@@ -532,16 +621,12 @@ impl JarvisApp {
     // ── Panel central: chat + entrada ───────────────────────────
     fn ui_chat(&mut self, ui: &mut Ui, t: f64) {
         egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(BG)
-                    .inner_margin(Margin {
-                        left: 16,
-                        right: 16,
-                        top: 12,
-                        bottom: 12,
-                    }),
-            )
+            .frame(Frame::new().fill(BG).inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: 12,
+                bottom: 12,
+            }))
             .show(ui, |ui| {
                 let now = Instant::now();
                 self.toasts.retain(|toast| toast.until > now);
@@ -560,18 +645,50 @@ impl JarvisApp {
                         .corner_radius(8)
                         .inner_margin(Margin::symmetric(10, 5))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(&toast.text)
-                                    .size(12.0)
-                                    .color(if toast.error { WARN } else { TEXT }),
-                            );
+                            ui.label(RichText::new(&toast.text).size(12.0).color(if toast.error {
+                                WARN
+                            } else {
+                                TEXT
+                            }));
                         });
                     ui.add_space(2.0);
                 }
 
-                // Banner de confirmación
+                let mut action = Action::None;
+
+                // Parada de emergencia: herramientas bloqueadas hasta reactivarlas.
+                if self.locked.load(Ordering::SeqCst) {
+                    Frame::new()
+                        .fill(Color32::from_rgb(60, 12, 16))
+                        .stroke(Stroke::new(1.0, DANGER))
+                        .corner_radius(10)
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "Parada de emergencia: herramientas bloqueadas.",
+                                    )
+                                    .size(13.0)
+                                    .strong()
+                                    .color(DANGER),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if pill(ui, "Reactivar", 110.0, GOOD, Some(Stroke::new(1.0, GOOD)))
+                                        .clicked()
+                                    {
+                                        action = Action::Unlock;
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+
+                // Confirmación: se muestra la primera de la cola.
                 let mut confirm_action: Option<(u64, bool)> = None;
-                if let Some((id, tool, args)) = self.confirm.clone() {
+                if let Some(c) = self.confirms.first().cloned() {
+                    let can_allow = c.shown_at.elapsed() >= CONFIRM_ARM;
                     Frame::new()
                         .fill(Color32::from_rgb(42, 28, 12))
                         .stroke(Stroke::new(1.0, WARN))
@@ -579,28 +696,58 @@ impl JarvisApp {
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(format!("¿Permitir la ejecución de «{tool}»?"))
+                                RichText::new(format!("¿Permitir «{}»?", c.tool))
                                     .size(14.0)
                                     .strong()
                                     .color(WARN),
                             );
+                            ui.label(RichText::new(&c.summary).size(13.0).color(TEXT));
                             ui.label(
-                                RichText::new(truncate_chars(&args, 220))
-                                    .monospace()
-                                    .size(11.5)
-                                    .color(TEXT),
+                                RichText::new(format!(
+                                    "Riesgo: {}",
+                                    if c.risk == Risk::High { "alto" } else { "bajo" }
+                                ))
+                                .size(11.5)
+                                .color(MUTED),
                             );
+                            // Detalle completo, sin recortar; se desplaza si no cabe.
+                            ScrollArea::vertical()
+                                .id_salt("confirm_detail")
+                                .max_height(160.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(&c.detail)
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(TEXT),
+                                    );
+                                });
                             ui.horizontal(|ui| {
-                                if pill(ui, "Permitir", 88.0, GOOD, Some(Stroke::new(1.0, GOOD)))
+                                // Denegar es la opción por defecto: va primero.
+                                if pill(ui, "Denegar", 96.0, WARN, Some(Stroke::new(1.0, WARN)))
                                     .clicked()
                                 {
-                                    confirm_action = Some((id, true));
+                                    confirm_action = Some((c.id, false));
                                 }
-                                if pill(ui, "Denegar", 88.0, WARN, Some(Stroke::new(1.0, WARN)))
-                                    .clicked()
-                                {
-                                    confirm_action = Some((id, false));
+                                let allowed = ui
+                                    .add_enabled_ui(can_allow, |ui| {
+                                        pill(ui, "Permitir", 96.0, GOOD, Some(Stroke::new(1.0, GOOD)))
+                                            .clicked()
+                                    })
+                                    .inner;
+                                if allowed {
+                                    confirm_action = Some((c.id, true));
                                 }
+                                ui.label(
+                                    RichText::new(if c.voice_ok {
+                                        "Puede decir «confirmo»"
+                                    } else {
+                                        "Requiere clic"
+                                    })
+                                    .size(11.5)
+                                    .color(MUTED),
+                                );
                             });
                         });
                     ui.add_space(4.0);
@@ -629,9 +776,12 @@ impl JarvisApp {
                                 if last_streaming_empty && state == AssistantState::Thinking {
                                     let dots = ((t * 2.5) as usize) % 4;
                                     ui.label(
-                                        RichText::new(format!("pensando{}", ".".repeat(dots.max(1))))
-                                            .size(12.5)
-                                            .color(MUTED),
+                                        RichText::new(format!(
+                                            "pensando{}",
+                                            ".".repeat(dots.max(1))
+                                        ))
+                                        .size(12.5)
+                                        .color(MUTED),
                                     );
                                 }
                             });
@@ -641,8 +791,7 @@ impl JarvisApp {
                 ui.add_space(6.0);
 
                 // Barra de entrada
-                let mut action = Action::None;
-                let busy = state == AssistantState::Thinking;
+                let busy = self.busy.load(Ordering::SeqCst);
                 Frame::new()
                     .fill(PANEL_LIGHT)
                     .stroke(Stroke::new(1.0, BORDER))
@@ -652,25 +801,39 @@ impl JarvisApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let (send_label, send_color, send_w) = if busy {
-                                    ("Detener", WARN, 88.0)
+                                // Con una tarea en curso, Enviar pasa una indicación.
+                                let (send_label, send_w) = if busy {
+                                    ("Indicar", 88.0)
                                 } else {
-                                    ("Enviar", ACCENT, 84.0)
+                                    ("Enviar", 84.0)
                                 };
                                 if pill(
                                     ui,
                                     send_label,
                                     send_w,
-                                    send_color,
-                                    Some(Stroke::new(1.0, send_color)),
+                                    ACCENT,
+                                    Some(Stroke::new(1.0, ACCENT)),
                                 )
                                 .clicked()
                                 {
-                                    action = if busy {
-                                        Action::Interrupt
-                                    } else {
-                                        Action::Send
-                                    };
+                                    action = Action::Send;
+                                }
+
+                                if busy
+                                    && pill(ui, "Detener", 92.0, WARN, Some(Stroke::new(1.0, WARN)))
+                                        .on_hover_text("Detiene la tarea en curso.")
+                                        .clicked()
+                                {
+                                    action = Action::Interrupt;
+                                }
+
+                                if pill(ui, "PARADA", 96.0, DANGER, Some(Stroke::new(1.0, DANGER)))
+                                    .on_hover_text(
+                                        "Parada de emergencia: detiene todo y bloquea las herramientas.",
+                                    )
+                                    .clicked()
+                                {
+                                    action = Action::Panic;
                                 }
 
                                 let tts_on = self.tts_enabled.load(Ordering::Relaxed);
@@ -721,23 +884,34 @@ impl JarvisApp {
                         });
                     });
 
-                match confirm_action {
-                    Some((id, ok)) => {
-                        self.confirm = None;
-                        let _ = self.cmd_tx.send(Command::Confirm(id, ok));
-                    }
-                    None => {}
+                if let Some((id, ok)) = confirm_action {
+                    self.confirms.retain(|c| c.id != id);
+                    let _ = self.cmd_tx.send(Command::Confirm(id, ok));
                 }
                 match action {
+                    Action::None => {}
                     Action::Send => self.send_typed(),
                     Action::Interrupt => {
                         let _ = self.cmd_tx.send(Command::Interrupt);
+                    }
+                    Action::Panic => {
+                        let _ = self.cmd_tx.send(Command::Panic);
+                    }
+                    Action::Unlock => {
+                        let _ = self.cmd_tx.send(Command::Unlock);
                     }
                     Action::ToggleTts => {
                         let on = !self.tts_enabled.load(Ordering::Relaxed);
                         self.tts_enabled.store(on, Ordering::Relaxed);
                         let _ = self.cmd_tx.send(Command::SetTts(on));
-                        self.toast(if on { "Voz activada." } else { "Voz silenciada." }, false);
+                        self.toast(
+                            if on {
+                                "Voz activada."
+                            } else {
+                                "Voz silenciada."
+                            },
+                            false,
+                        );
                     }
                     Action::ToggleMic => {
                         let editing = self.ptt || self.state_now() == AssistantState::Recording;
@@ -749,7 +923,6 @@ impl JarvisApp {
                             let _ = self.cmd_tx.send(Command::SetPtt(true));
                         }
                     }
-                    Action::None => {}
                 }
             });
     }
@@ -763,32 +936,23 @@ impl JarvisApp {
         draft
     }
 
-    /// Registra en caliente el atajo global nuevo (y libera el anterior).
-    fn apply_hotkey(&mut self, spec: &str) {
-        let spec_norm = spec.trim().to_lowercase();
-        if self.registered_hotkey_spec.as_deref() == Some(spec_norm.as_str()) {
-            return;
-        }
+    /// Registra en caliente los dos atajos globales (libera los anteriores).
+    fn apply_hotkeys(&mut self, show: &str, stop: &str) {
         let Some(manager) = &self.hotkey_manager else {
             return;
         };
-        if let Some(old) = self.registered_hotkey.take() {
-            let _ = manager.unregister(old);
+        let mut errors = Vec::new();
+        if let Err(e) = bind_hotkey(manager, &mut self.hotkey_show, show) {
+            errors.push(format!("No se pudo registrar el atajo «{show}»: {e}"));
         }
-        self.registered_hotkey_spec = None;
-        match parse_hotkey(&spec_norm) {
-            Some(hk) => match manager.register(hk) {
-                Ok(()) => {
-                    tracing::info!("Atajo global registrado: {spec_norm}");
-                    self.registered_hotkey = Some(hk);
-                    self.registered_hotkey_spec = Some(spec_norm);
-                }
-                Err(e) => {
-                    tracing::warn!("No se pudo registrar el atajo global '{spec_norm}': {e}");
-                    self.toast(format!("No se pudo registrar el atajo «{spec_norm}»: {e}"), true);
-                }
-            },
-            None => tracing::warn!("Atajo no válido: '{spec_norm}'"),
+        if let Err(e) = bind_hotkey(manager, &mut self.hotkey_stop, stop) {
+            errors.push(format!(
+                "No se pudo registrar el atajo de parada «{stop}»: {e}"
+            ));
+        }
+        for msg in errors {
+            tracing::warn!("{msg}");
+            self.toast(msg, true);
         }
     }
 
@@ -801,6 +965,12 @@ impl JarvisApp {
             self.settings_draft = Some(draft);
             return;
         }
+        if parse_hotkey(&draft.stop_hotkey).is_none() {
+            self.toast("Atajo de parada no válido. Ejemplo: ctrl+shift+k", true);
+            self.show_settings = true;
+            self.settings_draft = Some(draft);
+            return;
+        }
 
         let old = self.cfg.clone();
         let cfg = draft;
@@ -808,7 +978,7 @@ impl JarvisApp {
         self.tts_enabled.store(cfg.tts_enabled, Ordering::Relaxed);
         self.wake_enabled
             .store(cfg.wake_word_enabled, Ordering::Relaxed);
-        self.apply_hotkey(&cfg.hotkey);
+        self.apply_hotkeys(&cfg.hotkey, &cfg.stop_hotkey);
         if cfg.always_on_top != old.always_on_top {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if cfg.always_on_top {
                 egui::WindowLevel::AlwaysOnTop
@@ -836,6 +1006,7 @@ impl JarvisApp {
         let paths = self.paths.clone();
         let mut action = 0u8; // 1 = guardar, 2 = comprobar proveedores, 3 = cancelar
         let mut hotkey_invalid = false;
+        let mut stop_hotkey_invalid = false;
         let mut open_file: Option<String> = None;
 
         egui::Window::new("Ajustes de J.A.R.V.I.S.")
@@ -898,8 +1069,44 @@ impl JarvisApp {
                                 });
                                 ui.end_row();
 
+                                ui.label("Atajo de parada");
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.stop_hotkey)
+                                            .desired_width(220.0)
+                                            .hint_text("ctrl+shift+k"),
+                                    );
+                                    stop_hotkey_invalid = parse_hotkey(&draft.stop_hotkey).is_none();
+                                    if stop_hotkey_invalid {
+                                        ui.label(
+                                            RichText::new("No válido. Ejemplo: ctrl+shift+k")
+                                                .size(11.0)
+                                                .color(WARN),
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+
                                 ui.label("Ventana");
                                 ui.checkbox(&mut draft.always_on_top, "Siempre encima");
+                                ui.end_row();
+
+                                ui.label("Control del equipo");
+                                ui.vertical(|ui| {
+                                    ui.checkbox(
+                                        &mut draft.takeover_mouse,
+                                        "Detener si el usuario mueve el ratón",
+                                    );
+                                    ui.checkbox(
+                                        &mut draft.takeover_double_esc,
+                                        "Detener con doble Esc",
+                                    );
+                                    ui.label(
+                                        RichText::new("Se aplica al reiniciar JARVIS.")
+                                            .size(11.0)
+                                            .color(MUTED),
+                                    );
+                                });
                                 ui.end_row();
                             });
 
@@ -973,14 +1180,14 @@ impl JarvisApp {
 
                                 ui.label("Pasos máximos del agente");
                                 ui.add(
-                                    egui::DragValue::new(&mut draft.max_agent_steps).range(1..=30),
+                                    egui::DragValue::new(&mut draft.max_agent_steps).range(6..=50),
                                 );
                                 ui.end_row();
 
-                                ui.label("PowerShell");
+                                ui.label("Confirmaciones");
                                 ui.checkbox(
                                     &mut draft.confirm_dangerous,
-                                    "Pedir confirmación antes de ejecutar",
+                                    "Pedir confirmación también en acciones de bajo riesgo",
                                 );
                                 ui.end_row();
                             });
@@ -1005,8 +1212,24 @@ impl JarvisApp {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut draft.nvidia_model)
                                                 .desired_width(360.0)
-                                                .hint_text("nvidia/nemotron-3.5-lightning-30b-a3b"),
+                                                .hint_text("qwen/qwen4-35b-a3b"),
                                         );
+                                        ui.end_row();
+                                        ui.label("Razonamiento");
+                                        egui::ComboBox::from_id_salt("cfg_nvidia_thinking")
+                                            .selected_text(thinking_label(&draft.nvidia_thinking))
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut draft.nvidia_thinking,
+                                                    "off".to_string(),
+                                                    thinking_label("off"),
+                                                );
+                                                ui.selectable_value(
+                                                    &mut draft.nvidia_thinking,
+                                                    "on".to_string(),
+                                                    thinking_label("on"),
+                                                );
+                                            });
                                         ui.end_row();
                                     });
                             });
@@ -1264,7 +1487,7 @@ impl JarvisApp {
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let can_save = !hotkey_invalid;
+                    let can_save = !hotkey_invalid && !stop_hotkey_invalid;
                     let save_btn = egui::Button::new(
                         RichText::new("Guardar y aplicar")
                             .strong()
@@ -1322,9 +1545,19 @@ impl eframe::App for JarvisApp {
     /// Lógica que corre antes de cada repintado (también con la ventana oculta).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
-            if ev.state() == HotKeyState::Pressed {
+            if ev.state() != HotKeyState::Pressed {
+                continue;
+            }
+            if self.hotkey_stop.hk.is_some_and(|hk| hk.id() == ev.id()) {
+                let _ = self.cmd_tx.send(Command::Interrupt);
+            } else {
                 self.toggle_window(ctx);
             }
+        }
+        // Una vez, con la ventana ya creada: que no salga en capturas ni en el OCR.
+        if !self.capture_excluded {
+            self.capture_excluded = true;
+            jarvis_core::tools::platform::exclude_own_windows_from_capture();
         }
         self.drain_events();
         self.update_metrics();
@@ -1414,6 +1647,14 @@ fn provider_label(provider: &str) -> &'static str {
     }
 }
 
+fn thinking_label(mode: &str) -> &'static str {
+    if mode == "on" {
+        "Activado"
+    } else {
+        "Desactivado"
+    }
+}
+
 fn tts_engine_label(engine: &str) -> &'static str {
     if engine.trim().eq_ignore_ascii_case("system") {
         "Sistema — voces de Windows"
@@ -1485,7 +1726,13 @@ fn chip(ui: &mut Ui, text: &str, color: Color32) {
         });
 }
 
-fn pill(ui: &mut Ui, label: &str, width: f32, color: Color32, stroke: Option<Stroke>) -> egui::Response {
+fn pill(
+    ui: &mut Ui,
+    label: &str,
+    width: f32,
+    color: Color32,
+    stroke: Option<Stroke>,
+) -> egui::Response {
     let fill = if stroke.is_some() {
         Color32::from_rgb(8, 30, 44)
     } else {
@@ -1591,7 +1838,13 @@ fn arc_points(center: Pos2, radius: f32, start: f64, end: f64, n: usize) -> Vec<
 }
 
 /// Dibuja el arc reactor animado según el estado y el nivel de micrófono.
-fn draw_reactor(painter: &egui::Painter, rect: egui::Rect, t: f64, state: AssistantState, level: f32) {
+fn draw_reactor(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    t: f64,
+    state: AssistantState,
+    level: f32,
+) {
     let c = rect.center();
     let base = rect.width() * 0.27;
     let (active, speed, core_color) = match state {
@@ -1607,11 +1860,7 @@ fn draw_reactor(painter: &egui::Painter, rect: egui::Rect, t: f64, state: Assist
     for i in 0..5 {
         let r = base * (1.95 - 0.14 * i as f32) + pulse * 3.0 * active;
         let alpha = (3.0 + 5.0 * active) as u8;
-        painter.circle_filled(
-            c,
-            r,
-            Color32::from_rgba_unmultiplied(0, 170, 220, alpha),
-        );
+        painter.circle_filled(c, r, Color32::from_rgba_unmultiplied(0, 170, 220, alpha));
     }
 
     // Anillos giratorios segmentados
@@ -1638,11 +1887,7 @@ fn draw_reactor(painter: &egui::Painter, rect: egui::Rect, t: f64, state: Assist
 
     // Anillo de nivel de voz
     let lr = base * 1.78;
-    painter.circle_stroke(
-        c,
-        lr,
-        Stroke::new(1.0, Color32::from_rgb(16, 34, 50)),
-    );
+    painter.circle_stroke(c, lr, Stroke::new(1.0, Color32::from_rgb(16, 34, 50)));
     let spread = (level.clamp(0.0, 1.0) as f64) * 1.15 + 0.04;
     let start = -std::f64::consts::FRAC_PI_2 - spread;
     let end = start + spread * 2.0;
