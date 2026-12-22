@@ -761,6 +761,12 @@ pub fn classify_keys(combo: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
             "Abrir el Administrador de tareas.",
         ));
     }
+    if c.with("win", "v") {
+        d = d.worst(confirm_high(
+            "historial_portapapeles",
+            "Abrir el historial del portapapeles.",
+        ));
+    }
     if c.with("win", "i") {
         d = d.worst(confirm_high(
             "configuracion",
@@ -800,6 +806,48 @@ pub fn classify_keys(combo: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
         ));
     }
     d
+}
+
+/// Combinaciones que pegan el portapapeles.
+pub fn is_paste_combo(combo: &str) -> bool {
+    Combo::parse(combo).is_some_and(|c| c.with("ctrl", "v") || c.with("shift", "insert"))
+}
+
+/// Etiquetas de menú o botón que pegan el portapapeles.
+pub fn is_paste_label(label: &str) -> bool {
+    let t = padded(label);
+    ["pegar", "paste", "enganxar", "coller", "einfugen", "colar", "incolla"]
+        .iter()
+        .any(|p| has_phrase(&t, p))
+}
+
+/// Si la política necesita el texto en pantalla para esta ventana (navegadores,
+/// tiendas o programas sin identificar).
+pub fn needs_screen_text(window: Option<&WindowCtx>) -> bool {
+    window.map_or(true, |w| {
+        let win = Win::new(w);
+        is_browser(w) || is_store(&win) || win.process.is_empty()
+    })
+}
+
+/// Texto que se quiere copiar al portapapeles (luego podría pegarse).
+pub fn classify_clipboard(text: &str) -> Decision {
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Decision::block("caracteres_de_control", "El texto lleva teclas ocultas.");
+    }
+    if !find_cards(text).is_empty() {
+        return Decision::block("tarjeta", "No copio números de tarjeta.");
+    }
+    if !find_ibans(text).is_empty() {
+        return Decision::block("iban", "No copio cuentas bancarias (IBAN).");
+    }
+    if crate::redact::redact(text) != text {
+        return confirm_high("secreto", "El texto parece contener una clave o contraseña.");
+    }
+    Decision::Allow
 }
 
 // ───────────────────────── Texto ─────────────────────────

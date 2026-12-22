@@ -158,6 +158,9 @@ pub struct Facts {
     pub app_target: Option<String>,
     /// La acción recaería en algo con privilegios de administrador.
     pub elevated: bool,
+    /// Texto del portapapeles, para juzgar lo que se pegaría (`Some("")` si no
+    /// hay texto; `None` si no se ha podido leer).
+    pub clipboard: Option<String>,
     pub taint: Taint,
 }
 
@@ -196,8 +199,13 @@ fn dispatch(tool: &str, args: &Value, facts: &Facts, cfg: &PolicyCfg) -> Decisio
     match tool {
         // Sin nada que comprobar.
         "list_windows" | "focus_window" | "window_action" | "scroll" | "volume" | "media"
-        | "clipboard_read" | "clipboard_write" | "read_screen" | "lock_screen" | "system_info"
-        | "recall" | "remember" | "forget" | "ui_snapshot" => Decision::Allow,
+        | "clipboard_read" | "read_screen" | "lock_screen" | "system_info" | "recall"
+        | "remember" | "forget" | "ui_snapshot" => Decision::Allow,
+
+        "clipboard_write" => match args.get("text").and_then(Value::as_str) {
+            Some(text) => gui::classify_clipboard(text),
+            None => missing("text"),
+        },
 
         "open_app" => with_str(args, "name", |name| {
             gui::classify_app(name, facts.app_target.as_deref(), cfg)
@@ -218,9 +226,21 @@ fn dispatch(tool: &str, args: &Value, facts: &Facts, cfg: &PolicyCfg) -> Decisio
             Some(text) if !text.is_empty() => classify_typed(text, facts, cfg),
             _ => missing("text"),
         },
-        "press_key" => with_str(args, "keys", |keys| gui::classify_keys(keys, facts, cfg)),
+        "press_key" => with_str(args, "keys", |keys| {
+            let d = gui::classify_keys(keys, facts, cfg);
+            if gui::is_paste_combo(keys) {
+                d.worst(classify_paste(facts, cfg))
+            } else {
+                d
+            }
+        }),
         "click_text" => with_str(args, "text", |text| {
-            let d = gui::classify_click(facts, cfg);
+            let mut d = gui::classify_click(facts, cfg);
+            let pastes = gui::is_paste_label(text)
+                || facts.click.as_ref().is_some_and(|c| gui::is_paste_label(&c.label));
+            if pastes {
+                d = d.worst(classify_paste(facts, cfg));
+            }
             if facts.click.is_some() {
                 return d;
             }
@@ -278,6 +298,19 @@ fn dispatch(tool: &str, args: &Value, facts: &Facts, cfg: &PolicyCfg) -> Decisio
         _ => Decision::block(
             "herramienta_desconocida",
             format!("La herramienta '{tool}' no está en la política."),
+        ),
+    }
+}
+
+/// Pegar equivale a teclear el contenido del portapapeles.
+fn classify_paste(facts: &Facts, cfg: &PolicyCfg) -> Decision {
+    match facts.clipboard.as_deref() {
+        Some("") => Decision::Allow,
+        Some(text) => classify_typed(text, facts, cfg),
+        None => Decision::confirm(
+            Risk::High,
+            "portapapeles_ilegible",
+            "No puedo leer el portapapeles para revisar lo que se pegaría.",
         ),
     }
 }
@@ -465,5 +498,46 @@ mod tests {
             eval("volume", json!({"action": "up"}), &facts),
             Decision::Allow
         );
+    }
+
+    #[test]
+    fn clipboard_cannot_smuggle_cards_or_commands() {
+        let card = "4111 1111 1111 1111";
+        let d = eval("clipboard_write", json!({"text": card}), &Facts::default());
+        assert_eq!(rule(&d), "tarjeta");
+        let d = eval(
+            "clipboard_write",
+            json!({"text": "ES9121000418450200051332"}),
+            &Facts::default(),
+        );
+        assert_eq!(rule(&d), "iban");
+        let d = eval(
+            "clipboard_write",
+            json!({"text": "password=hunter2secreto"}),
+            &Facts::default(),
+        );
+        assert_eq!(rule(&d), "secreto");
+
+        let facts = Facts {
+            window: Some(WindowCtx {
+                hwnd: 1,
+                process: "notepad.exe".into(),
+                ..WindowCtx::default()
+            }),
+            clipboard: Some(card.into()),
+            ..Facts::default()
+        };
+        for keys in ["ctrl+v", "Shift+Insert", "ctrl+shift+v"] {
+            let d = eval("press_key", json!({"keys": keys}), &facts);
+            assert_eq!(rule(&d), "tarjeta", "{keys}");
+        }
+        let d = eval("click_text", json!({"text": "Pegar"}), &facts);
+        assert_eq!(rule(&d), "tarjeta");
+        let unreadable = Facts {
+            clipboard: None,
+            ..facts
+        };
+        let d = eval("press_key", json!({"keys": "ctrl+v"}), &unreadable);
+        assert_eq!(rule(&d), "portapapeles_ilegible");
     }
 }

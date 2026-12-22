@@ -54,6 +54,12 @@ impl Taint {
         t
     }
 
+    /// Incorpora una indicación que el usuario da a mitad de la tarea.
+    pub fn add_user_input(&mut self, text: &str) {
+        self.user_words.extend(words(text));
+        self.record_urls(text);
+    }
+
     /// Incorpora la salida de una herramienta.
     pub fn absorb(&mut self, tool: &str, output: &str) {
         let was_sensitive = self.sensitive;

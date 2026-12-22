@@ -111,10 +111,6 @@ const GEMINI_ENDPOINT: &str =
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 const NVIDIA_ENDPOINT: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
 
-// Valores por defecto hasta que `Config` exponga `nvidia_thinking` y `llm_max_tokens`.
-const DEFAULT_THINKING: &str = "off";
-const DEFAULT_MAX_TOKENS: u32 = 4096;
-
 /// Silencio máximo entre trozos del stream y duración máxima de una respuesta.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -206,8 +202,8 @@ impl Router {
             idle: IDLE_TIMEOUT,
             total: TOTAL_TIMEOUT,
             temperature: cfg.temperature,
-            thinking: DEFAULT_THINKING.into(),
-            max_tokens: DEFAULT_MAX_TOKENS,
+            thinking: cfg.nvidia_thinking.clone(),
+            max_tokens: cfg.llm_max_tokens,
             no_thinking_param: Mutex::new(HashSet::new()),
         }
     }

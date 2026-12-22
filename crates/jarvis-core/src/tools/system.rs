@@ -9,7 +9,7 @@ use jarvis_safety::{ClickTarget, KnownDirs};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-pub fn arg_str(args: &Value, key: &str) -> Result<String, String> {
+pub(crate) fn arg_str(args: &Value, key: &str) -> Result<String, String> {
     args.get(key)
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
@@ -18,7 +18,7 @@ pub fn arg_str(args: &Value, key: &str) -> Result<String, String> {
 }
 
 /// Contenido a escribir o copiar: sin recortar y admitiendo vacío.
-pub fn arg_raw(args: &Value, key: &str) -> Result<String, String> {
+pub(crate) fn arg_raw(args: &Value, key: &str) -> Result<String, String> {
     args.get(key)
         .and_then(|v| v.as_str())
         .map(str::to_string)
@@ -469,7 +469,7 @@ fn shortcut_target(_lnk: &Path) -> Option<String> {
 
 /// Aplicación ya localizada, antes de abrirla.
 #[derive(Clone, Debug)]
-pub struct AppTarget {
+pub(crate) struct AppTarget {
     /// Nombre pedido.
     pub name: String,
     /// Lo que se abrirá (ruta, URI o `shell:AppsFolder\...`).
@@ -498,7 +498,7 @@ impl AppTarget {
 }
 
 /// Localiza una aplicación sin abrir nada.
-pub fn resolve_app(name: &str) -> Result<AppTarget, String> {
+pub(crate) fn resolve_app(name: &str) -> Result<AppTarget, String> {
     let query = name.trim().trim_matches('"');
     if query.is_empty() {
         return Err("Nombre de aplicación vacío".into());
@@ -557,7 +557,7 @@ fn platform_real(path: &Path) -> PathBuf {
 }
 
 /// Abre la aplicación y espera hasta 5 s a que aparezca una ventana.
-pub fn launch(app: &AppTarget) -> Result<String, String> {
+pub(crate) fn launch(app: &AppTarget) -> Result<String, String> {
     let before = platform::foreground().map(|w| w.hwnd);
     shell_open(&app.target)?;
     if cfg!(not(windows)) {
@@ -581,16 +581,12 @@ pub fn launch(app: &AppTarget) -> Result<String, String> {
     ))
 }
 
-pub fn open_app(name: &str) -> Result<String, String> {
-    launch(&resolve_app(name)?)
-}
-
 // ─────────────────────────────────────────────────────────────────────
 // Ventanas (Windows)
 // ─────────────────────────────────────────────────────────────────────
 
 #[cfg(windows)]
-pub fn list_windows_text() -> Result<String, String> {
+pub(crate) fn list_windows_text() -> Result<String, String> {
     let wins: Vec<_> = platform::top_windows()
         .into_iter()
         .filter(|w| !w.own)
@@ -610,12 +606,12 @@ pub fn list_windows_text() -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-pub fn list_windows_text() -> Result<String, String> {
+pub(crate) fn list_windows_text() -> Result<String, String> {
     Err("Gestión de ventanas solo disponible en Windows".into())
 }
 
 #[cfg(windows)]
-pub fn focus_window(query: &str) -> Result<String, String> {
+pub(crate) fn focus_window(query: &str) -> Result<String, String> {
     let wins: Vec<_> = platform::top_windows()
         .into_iter()
         .filter(|w| !w.own)
@@ -647,12 +643,12 @@ pub fn focus_window(query: &str) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-pub fn focus_window(_query: &str) -> Result<String, String> {
+pub(crate) fn focus_window(_query: &str) -> Result<String, String> {
     Err("Gestión de ventanas solo disponible en Windows".into())
 }
 
 #[cfg(windows)]
-pub fn window_action(action: &str) -> Result<String, String> {
+pub(crate) fn window_action(action: &str) -> Result<String, String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
@@ -671,7 +667,7 @@ pub fn window_action(action: &str) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-pub fn window_action(_action: &str) -> Result<String, String> {
+pub(crate) fn window_action(_action: &str) -> Result<String, String> {
     Err("Gestión de ventanas solo disponible en Windows".into())
 }
 
@@ -731,7 +727,7 @@ fn split_typing(text: &str) -> Vec<Piece> {
     out
 }
 
-pub fn type_text(text: &str, stop: &dyn Fn() -> bool) -> Result<String, String> {
+pub(crate) fn type_text(text: &str, stop: &dyn Fn() -> bool) -> Result<String, String> {
     use enigo::{Direction, Key, Keyboard};
     let window = input_window()?;
     let mut e = new_enigo()?;
@@ -805,7 +801,7 @@ fn map_key(token: &str) -> Result<enigo::Key, String> {
     Ok(key)
 }
 
-pub fn press_keys(combo: &str) -> Result<String, String> {
+pub(crate) fn press_keys(combo: &str) -> Result<String, String> {
     use enigo::{Direction, Keyboard};
     let parts: Vec<String> = combo
         .split('+')
@@ -835,7 +831,7 @@ pub fn press_keys(combo: &str) -> Result<String, String> {
     Ok(format!("Teclas pulsadas: {combo}."))
 }
 
-pub fn scroll(direction: &str, amount: i32) -> Result<String, String> {
+pub(crate) fn scroll(direction: &str, amount: i32) -> Result<String, String> {
     use enigo::{Axis, Mouse};
     let amount = amount.clamp(1, 30);
     let delta = match direction.to_lowercase().as_str() {
@@ -850,7 +846,7 @@ pub fn scroll(direction: &str, amount: i32) -> Result<String, String> {
     Ok(format!("Scroll hacia {direction} ({amount})."))
 }
 
-pub fn media_key(action: &str) -> Result<String, String> {
+pub(crate) fn media_key(action: &str) -> Result<String, String> {
     use enigo::{Direction, Key, Keyboard};
     let (key, label) = match action.to_lowercase().as_str() {
         "play_pause" | "playpause" | "play" | "pause" => (Key::MediaPlayPause, "reproducir/pausa"),
@@ -870,7 +866,7 @@ pub fn media_key(action: &str) -> Result<String, String> {
 // ─────────────────────────────────────────────────────────────────────
 
 #[cfg(windows)]
-pub fn volume(action: &str, value: Option<i64>) -> Result<String, String> {
+pub(crate) fn volume(action: &str, value: Option<i64>) -> Result<String, String> {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
         eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -952,7 +948,7 @@ pub fn volume(action: &str, value: Option<i64>) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-pub fn volume(_action: &str, _value: Option<i64>) -> Result<String, String> {
+pub(crate) fn volume(_action: &str, _value: Option<i64>) -> Result<String, String> {
     Err("Control de volumen solo disponible en Windows".into())
 }
 
@@ -960,7 +956,7 @@ pub fn volume(_action: &str, _value: Option<i64>) -> Result<String, String> {
 // Portapapeles
 // ─────────────────────────────────────────────────────────────────────
 
-pub fn clipboard_read() -> Result<String, String> {
+pub(crate) fn clipboard_read() -> Result<String, String> {
     let mut cb = arboard::Clipboard::new().map_err(|e| format!("Portapapeles no disponible: {e}"))?;
     match cb.get_text() {
         Ok(text) if !text.trim().is_empty() => Ok(truncate_chars(&text, 8000)),
@@ -969,7 +965,7 @@ pub fn clipboard_read() -> Result<String, String> {
     }
 }
 
-pub fn clipboard_write(text: &str) -> Result<String, String> {
+pub(crate) fn clipboard_write(text: &str) -> Result<String, String> {
     let mut cb = arboard::Clipboard::new().map_err(|e| format!("Portapapeles no disponible: {e}"))?;
     cb.set_text(text.to_string())
         .map_err(|e| format!("No se pudo copiar: {e}"))?;
@@ -989,7 +985,7 @@ fn primary_monitor() -> Result<xcap::Monitor, String> {
         .ok_or_else(|| "No se encontró ningún monitor".to_string())
 }
 
-pub fn screenshot(
+pub(crate) fn screenshot(
     paths: &Paths,
     dirs: &KnownDirs,
     custom_path: Option<&str>,
@@ -1064,8 +1060,29 @@ fn language_tag(lang: &str) -> String {
     }
 }
 
+/// Todo el texto visible, sin recortar (para la política de seguridad).
+pub(crate) fn screen_text_full(paths: &Paths, language: &str) -> Result<String, String> {
+    let (lines, _, _) = ocr_screen(paths, language)?;
+    Ok(lines
+        .iter()
+        .map(|l| l.text.trim())
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Texto del portapapeles sin mensajes añadidos: `Some("")` si no hay texto,
+/// `None` si no se puede leer.
+pub(crate) fn clipboard_text() -> Option<String> {
+    let mut cb = arboard::Clipboard::new().ok()?;
+    match cb.get_text() {
+        Ok(text) => Some(text),
+        Err(arboard::Error::ContentNotAvailable) => Some(String::new()),
+        Err(_) => None,
+    }
+}
+
 #[cfg(windows)]
-pub fn read_screen_text(paths: &Paths, language: &str) -> Result<String, String> {
+pub(crate) fn read_screen_text(paths: &Paths, language: &str) -> Result<String, String> {
     let (lines, _, _) = ocr_screen(paths, language)?;
     let text = lines
         .iter()
@@ -1081,7 +1098,7 @@ pub fn read_screen_text(paths: &Paths, language: &str) -> Result<String, String>
 }
 
 #[cfg(not(windows))]
-pub fn read_screen_text(_paths: &Paths, _language: &str) -> Result<String, String> {
+pub(crate) fn read_screen_text(_paths: &Paths, _language: &str) -> Result<String, String> {
     Err("El OCR solo está disponible en Windows".into())
 }
 
@@ -1158,7 +1175,7 @@ fn best_match(lines: &[OcrLine], query: &str) -> Option<TextMatch> {
 }
 
 /// Localiza un texto en pantalla sin hacer clic.
-pub fn locate_text(paths: &Paths, language: &str, query: &str) -> Result<ClickTarget, String> {
+pub(crate) fn locate_text(paths: &Paths, language: &str, query: &str) -> Result<ClickTarget, String> {
     if query.trim().is_empty() {
         return Err("Texto de búsqueda vacío".into());
     }
@@ -1187,7 +1204,7 @@ pub fn locate_text(paths: &Paths, language: &str, query: &str) -> Result<ClickTa
 }
 
 /// Hace clic si en ese punto sigue estando la misma ventana ajena.
-pub fn click_at(target: &ClickTarget) -> Result<String, String> {
+pub(crate) fn click_at(target: &ClickTarget) -> Result<String, String> {
     use enigo::{Button, Coordinate, Direction, Mouse};
     let expected = target
         .window
@@ -1217,16 +1234,12 @@ pub fn click_at(target: &ClickTarget) -> Result<String, String> {
     ))
 }
 
-pub fn click_on_text(paths: &Paths, language: &str, query: &str) -> Result<String, String> {
-    click_at(&locate_text(paths, language, query)?)
-}
-
 // ─────────────────────────────────────────────────────────────────────
 // Bloqueo y métricas
 // ─────────────────────────────────────────────────────────────────────
 
 #[cfg(windows)]
-pub fn lock_screen() -> Result<String, String> {
+pub(crate) fn lock_screen() -> Result<String, String> {
     unsafe {
         windows::Win32::System::Shutdown::LockWorkStation()
             .map_err(|e| format!("No se pudo bloquear la sesión: {e}"))?;
@@ -1235,11 +1248,11 @@ pub fn lock_screen() -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-pub fn lock_screen() -> Result<String, String> {
+pub(crate) fn lock_screen() -> Result<String, String> {
     Err("Bloqueo de sesión solo disponible en Windows".into())
 }
 
-pub fn system_info() -> Result<String, String> {
+pub(crate) fn system_info() -> Result<String, String> {
     use sysinfo::{Disks, System};
     let mut sys = System::new_all().map_err(|e| format!("sysinfo: {e}"))?;
     sys.refresh_all();
@@ -1280,11 +1293,11 @@ pub fn open_local_path(path: &str) -> Result<(), String> {
 }
 
 /// URL de búsqueda de Google codificada.
-pub fn google_search_url(query: &str) -> String {
+pub(crate) fn google_search_url(query: &str) -> String {
     format!("https://www.google.com/search?q={}", percent_encode(query))
 }
 
-pub fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {

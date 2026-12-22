@@ -3,6 +3,7 @@
 
 use jarvis_core::agent::{Agent, ConfirmBroker};
 use jarvis_core::config::{Config, Paths};
+use jarvis_core::control::TurnControl;
 use jarvis_core::events::{AppEvent, AssistantState, Events};
 use jarvis_core::fastpath;
 use jarvis_core::llm::Router;
@@ -81,7 +82,7 @@ struct Core {
     tts: Option<TtsHandle>,
     busy: Arc<AtomicBool>,
     ptt: Arc<AtomicBool>,
-    current: Mutex<Option<(u64, Arc<AtomicBool>)>>,
+    current: Mutex<Option<(u64, TurnControl)>>,
     next_task: AtomicU64,
     cmd_tx: UnboundedSender<Command>,
     voice: Arc<RwLock<VoiceSettings>>,
@@ -127,7 +128,7 @@ impl Core {
 
     fn interrupt(&self) {
         if let Some((_, c)) = self.current.lock().unwrap().as_ref() {
-            c.store(true, Ordering::SeqCst);
+            c.cancel.store(true, Ordering::SeqCst);
         }
         self.confirm.deny_all();
         self.ptt.store(false, Ordering::SeqCst);
@@ -547,8 +548,8 @@ fn handle_input(core: &Arc<Core>, text: String, from_voice: bool) {
     core.events.state(AssistantState::Thinking);
 
     let task_id = core.next_task.fetch_add(1, Ordering::SeqCst) + 1;
-    let cancel = Arc::new(AtomicBool::new(false));
-    *core.current.lock().unwrap() = Some((task_id, cancel.clone()));
+    let ctl = TurnControl::default();
+    *core.current.lock().unwrap() = Some((task_id, ctl.clone()));
     core.busy.store(true, Ordering::SeqCst);
 
     let core = core.clone();
@@ -566,15 +567,15 @@ fn handle_input(core: &Arc<Core>, text: String, from_voice: bool) {
         if let Some(resp) = fast {
             core.memory.save_message("user", &text);
             core.memory.save_message("assistant", &resp);
-            if !cancel.load(Ordering::Relaxed) {
+            if !ctl.stopped() {
                 core.events.emit(AppEvent::Response {
                     text: resp,
                     tools: vec![],
                     cancelled: false,
                 });
             }
-        } else if !cancel.load(Ordering::Relaxed) {
-            agent.run(&text, &core.events, &cancel).await;
+        } else if !ctl.stopped() {
+            agent.run(&text, &core.events, &ctl).await;
         }
         core.finish_task(task_id);
     });
