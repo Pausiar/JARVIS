@@ -6,12 +6,14 @@ use jarvis_core::config::{Config, Paths};
 use jarvis_core::control::TurnControl;
 use jarvis_core::events::{AppEvent, AssistantState, Events};
 use jarvis_core::fastpath;
+use jarvis_core::input_watch;
 use jarvis_core::llm::Router;
 use jarvis_core::memory::Memory;
-use jarvis_core::text::{normalize, truncate_chars, SentenceSplitter};
+use jarvis_core::text::{normalize, normalize_command, truncate_chars, SentenceSplitter};
 use jarvis_core::tools::build_registry;
 use jarvis_voice::{spawn_capture, spawn_tts, Segmenter, TtsHandle, TtsSettings, VadConfig, VadEvent, WhisperEngine};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -20,11 +22,17 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 pub enum Command {
     /// Orden escrita por el usuario.
     Ask(String),
-    /// Orden transcrita desde el micrófono.
-    VoiceTranscript(String),
+    /// Orden transcrita desde el micrófono; `true` si puede ser eco de la voz de JARVIS.
+    VoiceTranscript(String, bool),
+    /// Indicación sobre la tarea en curso (si no la hay, es una orden nueva).
+    Steer(String),
+    /// Parada de emergencia: detiene todo y bloquea las herramientas.
+    Panic,
+    /// Libera el bloqueo de herramientas.
+    Unlock,
     /// Respuesta a una confirmación (id, aprobado).
     Confirm(u64, bool),
-    /// Detener pensamiento / voz (barge-in).
+    /// Detener pensamiento / voz (botón Detener y atajo de parada).
     Interrupt,
     /// Push-to-talk: true = grabar una frase, false = cancelar.
     SetPtt(bool),
@@ -42,6 +50,10 @@ pub struct BackendChannels {
     pub level: Arc<AtomicU32>,
     pub tts_enabled: Arc<AtomicBool>,
     pub wake_enabled: Arc<AtomicBool>,
+    /// Hay una tarea en curso (aunque `state` sea Speaking o Recording).
+    pub busy: Arc<AtomicBool>,
+    /// Las herramientas están bloqueadas (parada de emergencia).
+    pub locked: Arc<AtomicBool>,
     pub cfg: Config,
     pub paths: Paths,
     /// Hilo del backend; hay que esperarlo al cerrar para liberar antes el motor de voz.
@@ -68,6 +80,16 @@ struct VoiceSettings {
     whisper_language: String,
 }
 
+/// Turno en curso; lo comparten el backend, el TTS y la vigilancia de entrada.
+type CurrentTurn = Arc<RwLock<Option<TurnControl>>>;
+
+/// Cuándo está hablando JARVIS, para no tomar su propia voz como una confirmación.
+#[derive(Default)]
+struct SpeechClock {
+    speaking: bool,
+    ended: Option<Instant>,
+}
+
 struct Core {
     cfg: RwLock<Arc<Config>>,
     agent: RwLock<Arc<Agent>>,
@@ -75,15 +97,20 @@ struct Core {
     events: Events,
     memory: Arc<Memory>,
     confirm: Arc<ConfirmBroker>,
+    /// Confirmaciones abiertas.
+    confirming: Arc<Mutex<HashSet<u64>>>,
     state: Arc<AtomicU8>,
     level: Arc<AtomicU32>,
     tts_enabled: Arc<AtomicBool>,
     wake_enabled: Arc<AtomicBool>,
     tts: Option<TtsHandle>,
+    speech: Arc<Mutex<SpeechClock>>,
     busy: Arc<AtomicBool>,
+    locked: Arc<AtomicBool>,
     ptt: Arc<AtomicBool>,
-    current: Mutex<Option<(u64, TurnControl)>>,
-    next_task: AtomicU64,
+    /// Plazo del push-to-talk.
+    ptt_deadline: Mutex<Option<Instant>>,
+    current: CurrentTurn,
     cmd_tx: UnboundedSender<Command>,
     voice: Arc<RwLock<VoiceSettings>>,
     /// Se conserva para que el canal de audio no se cierre cuando se para el micrófono.
@@ -112,43 +139,105 @@ impl Core {
         }
     }
 
+    fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    fn current_turn(&self) -> Option<TurnControl> {
+        self.current.read().unwrap().clone()
+    }
+
+    fn is_confirming(&self) -> bool {
+        !self.confirming.lock().unwrap().is_empty()
+    }
+
+    fn is_speaking(&self) -> bool {
+        self.speech.lock().unwrap().speaking
+    }
+
+    /// Una frase que empieza ahora, ¿puede ser eco de JARVIS?
+    fn echo_now(&self) -> bool {
+        let c = self.speech.lock().unwrap();
+        echo_risk(c.speaking, c.ended.map(|t| t.elapsed()))
+    }
+
     fn stop_speaking(&self) {
         if let Some(t) = &self.tts {
             t.stop();
         }
         if self.state_now() == AssistantState::Speaking {
-            let next = if self.busy.load(Ordering::SeqCst) {
-                AssistantState::Thinking
-            } else {
-                AssistantState::Idle
-            };
-            self.set_state(next);
+            self.set_state(resting_state(self.is_busy()));
         }
     }
 
-    fn interrupt(&self) {
-        if let Some((_, c)) = self.current.lock().unwrap().as_ref() {
+    /// Sale de «Grabando» si sigue ahí.
+    fn end_recording(&self) {
+        if self.state_now() == AssistantState::Recording {
+            self.set_state(resting_state(self.is_busy()));
+        }
+    }
+
+    fn set_ptt(&self, on: bool) {
+        self.ptt.store(on, Ordering::SeqCst);
+        *self.ptt_deadline.lock().unwrap() = on.then(|| Instant::now() + PTT_TIMEOUT);
+    }
+
+    /// Detiene la tarea, deniega confirmaciones y calla. `reason` solo se anuncia
+    /// si había algo que detener.
+    fn stop_all(&self, reason: Option<&str>) {
+        let active = self.is_busy() || self.is_speaking() || self.is_confirming();
+        if let Some(c) = self.current_turn() {
             c.cancel.store(true, Ordering::SeqCst);
+            // Las indicaciones anteriores a la parada se descartan con la tarea.
+            c.take_steer();
         }
         self.confirm.deny_all();
-        self.ptt.store(false, Ordering::SeqCst);
+        self.set_ptt(false);
         if let Some(t) = &self.tts {
             t.stop();
         }
         self.set_state(AssistantState::Idle);
+        if let (true, Some(reason)) = (active, reason) {
+            self.events.emit(AppEvent::Stopped {
+                reason: reason.to_string(),
+            });
+        }
     }
 
-    fn finish_task(&self, task_id: u64) {
-        {
-            let mut cur = self.current.lock().unwrap();
-            match cur.as_ref() {
-                Some((cid, _)) if *cid == task_id => *cur = None,
-                _ => return,
-            }
+    fn panic(&self) {
+        self.locked.store(true, Ordering::SeqCst);
+        self.events.emit(AppEvent::ToolsLocked(true));
+        self.stop_all(None);
+        self.events.emit(AppEvent::Stopped {
+            reason: "Parada de emergencia: herramientas bloqueadas.".into(),
+        });
+    }
+
+    fn unlock(&self) {
+        if self.locked.swap(false, Ordering::SeqCst) {
+            self.events.emit(AppEvent::ToolsLocked(false));
+            self.events
+                .emit(AppEvent::Notice("Herramientas desbloqueadas.".into()));
         }
+    }
+
+    fn finish_task(&self, turn: u64) {
+        let ctl = {
+            let mut cur = self.current.write().unwrap();
+            match cur.as_ref() {
+                Some(c) if c.turn == turn => cur.take(),
+                _ => None,
+            }
+        };
+        let Some(ctl) = ctl else { return };
         self.busy.store(false, Ordering::SeqCst);
-        if self.state_now() != AssistantState::Speaking {
+        if self.state_now() == AssistantState::Thinking {
             self.set_state(AssistantState::Idle);
+        }
+        // Indicaciones que el turno no llegó a atender: forman una orden nueva.
+        let pending = ctl.take_steer();
+        if !pending.is_empty() {
+            let _ = self.cmd_tx.send(Command::Ask(pending.join(". ")));
         }
     }
 }
@@ -163,6 +252,8 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
     let level = Arc::new(AtomicU32::new(0f32.to_bits()));
     let tts_enabled = Arc::new(AtomicBool::new(cfg.tts_enabled));
     let wake_enabled = Arc::new(AtomicBool::new(cfg.wake_word_enabled));
+    let busy = Arc::new(AtomicBool::new(false));
+    let locked = Arc::new(AtomicBool::new(false));
 
     let cmd_tx_backend = cmd_tx.clone();
     let cfg_for_thread = cfg.clone();
@@ -171,6 +262,8 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
     let level_for_thread = level.clone();
     let tts_enabled_for_thread = tts_enabled.clone();
     let wake_enabled_for_thread = wake_enabled.clone();
+    let busy_for_thread = busy.clone();
+    let locked_for_thread = locked.clone();
 
     let backend_thread = std::thread::Builder::new()
         .name("jarvis-backend".into())
@@ -204,13 +297,17 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                     confirm.clone(),
                 ));
 
-                let busy = Arc::new(AtomicBool::new(false));
+                let busy = busy_for_thread;
+                let speech = Arc::new(Mutex::new(SpeechClock::default()));
+                let current: CurrentTurn = Arc::default();
+                let confirming: Arc<Mutex<HashSet<u64>>> = Arc::default();
 
                 // TTS (se crea siempre para poder activarlo/desactivarlo y reconfigurarlo en caliente)
                 let tts = {
                     let ev = events.clone();
                     let st = state_for_thread.clone();
                     let bz = busy.clone();
+                    let clock = speech.clone();
                     let ev_status = events.clone();
                     spawn_tts(
                         TtsSettings {
@@ -221,14 +318,19 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                             models_root: paths.models.clone(),
                         },
                         Arc::new(move |speaking: bool| {
-                            if speaking {
-                                st.store(AssistantState::Speaking.code(), Ordering::SeqCst);
-                                ev.emit(AppEvent::State(AssistantState::Speaking));
-                            } else if !bz.load(Ordering::SeqCst)
-                                && st.load(Ordering::SeqCst) == AssistantState::Speaking.code()
                             {
-                                st.store(AssistantState::Idle.code(), Ordering::SeqCst);
-                                ev.emit(AppEvent::State(AssistantState::Idle));
+                                let mut c = clock.lock().unwrap();
+                                if c.speaking && !speaking {
+                                    c.ended = Some(Instant::now());
+                                }
+                                c.speaking = speaking;
+                            }
+                            let now = AssistantState::from_code(st.load(Ordering::SeqCst));
+                            if let Some(next) =
+                                after_speaking(now, speaking, bz.load(Ordering::SeqCst))
+                            {
+                                st.store(next.code(), Ordering::SeqCst);
+                                ev.emit(AppEvent::State(next));
                             }
                         }),
                         Arc::new(move |msg: String| {
@@ -254,15 +356,18 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                     events: events.clone(),
                     memory,
                     confirm,
+                    confirming,
                     state: state_for_thread.clone(),
                     level: level_for_thread,
                     tts_enabled: tts_enabled_for_thread,
                     wake_enabled: wake_enabled_for_thread,
                     tts,
+                    speech,
                     busy,
+                    locked: locked_for_thread,
                     ptt: Arc::new(AtomicBool::new(false)),
-                    current: Mutex::new(None),
-                    next_task: AtomicU64::new(0),
+                    ptt_deadline: Mutex::new(None),
+                    current,
                     cmd_tx: cmd_tx_backend,
                     voice,
                     audio_tx,
@@ -276,7 +381,24 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                     ui_tx,
                     core.tts.clone(),
                     core.tts_enabled.clone(),
+                    core.current.clone(),
+                    core.confirming.clone(),
                 ));
+
+                // Toma de control: ratón durante la automatización o doble Esc.
+                let watched = core.clone();
+                input_watch::spawn(
+                    core.current.clone(),
+                    Arc::new(move |source| {
+                        watched.stop_all(Some(if source == "esc" {
+                            "Doble Esc: tarea detenida."
+                        } else {
+                            "Ha movido el ratón: tarea detenida."
+                        }));
+                    }),
+                    cfg.takeover_mouse,
+                    cfg.takeover_double_esc,
+                );
 
                 // Comprobar proveedores de IA en segundo plano.
                 recheck_providers(&core);
@@ -298,10 +420,16 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                 let mut cmd_rx = cmd_rx;
                 while let Some(cmd) = cmd_rx.recv().await {
                     match cmd {
-                        Command::Ask(text) => handle_input(&core, text, false),
-                        Command::VoiceTranscript(text) => handle_input(&core, text, true),
+                        Command::Ask(text) | Command::Steer(text) => {
+                            handle_input(&core, text, false, false)
+                        }
+                        Command::VoiceTranscript(text, echo) => {
+                            handle_input(&core, text, true, echo)
+                        }
+                        Command::Panic => core.panic(),
+                        Command::Unlock => core.unlock(),
                         Command::Confirm(id, ok) => core.confirm.resolve(id, ok),
-                        Command::Interrupt => core.interrupt(),
+                        Command::Interrupt => core.stop_all(Some("Detenido.")),
                         Command::SetTts(on) => {
                             core.tts_enabled.store(on, Ordering::SeqCst);
                             if !on {
@@ -324,19 +452,20 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
                                     ));
                                 } else {
                                     core.stop_speaking();
-                                    core.ptt.store(true, Ordering::SeqCst);
+                                    core.set_ptt(true);
                                     core.set_state(AssistantState::Recording);
                                 }
                             } else {
-                                core.ptt.store(false, Ordering::SeqCst);
-                                if core.state_now() == AssistantState::Recording {
-                                    core.set_state(AssistantState::Idle);
-                                }
+                                core.set_ptt(false);
+                                core.end_recording();
                             }
                         }
                         Command::RecheckProviders => recheck_providers(&core),
                         Command::ApplyConfig(new_cfg) => apply_config(&core, *new_cfg),
-                        Command::Shutdown => break,
+                        Command::Shutdown => {
+                            core.stop_all(None);
+                            break;
+                        }
                     }
                 }
                 if let Some(t) = &core.tts {
@@ -353,6 +482,8 @@ pub fn start_backend(cfg: Config, paths: Paths) -> BackendChannels {
         level,
         tts_enabled,
         wake_enabled,
+        busy,
+        locked,
         cfg,
         paths,
         join: BackendJoin(backend_thread),
@@ -483,101 +614,229 @@ fn stop_mic(core: &Arc<Core>) {
     }
 }
 
-/// Decide si una frase es una orden para callar/detener.
-fn is_stop_phrase(norm: &str) -> bool {
-    matches!(
-        norm,
-        "callate" | "silencio" | "para" | "detente" | "stop" | "basta" | "chiton" | "shh"
-            | "quieto" | "quieta"
-    ) || norm.contains("deja de hablar")
-        || norm.contains("para de hablar")
-        || norm.contains("stop talking")
+// ─────────────────────────────────────────────────────────────────────
+// Decisiones puras sobre la entrada
+// ─────────────────────────────────────────────────────────────────────
+
+/// Margen tras callar en el que no se aceptan confirmaciones de voz.
+const ECHO_GUARD: Duration = Duration::from_millis(700);
+const PTT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Palabras de la frase sin puntuación ni la wake word inicial o final.
+fn phrase_words(text: &str, wake: &str) -> String {
+    let norm = normalize_command(text);
+    let mut words: Vec<&str> = norm
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let target = canon_wake(wake);
+    if words.first().is_some_and(|w| canon_wake(w) == target) {
+        words.remove(0);
+    }
+    if words.last().is_some_and(|w| canon_wake(w) == target) {
+        words.pop();
+    }
+    words.join(" ")
 }
 
-fn handle_input(core: &Arc<Core>, text: String, from_voice: bool) {
+/// Decide si una frase (ver [`phrase_words`]) es una orden para callar/detener.
+/// Debe coincidir entera: lo demás es una indicación o una orden.
+fn is_stop_phrase(words: &str) -> bool {
+    matches!(
+        words,
+        "callate" | "silencio" | "para" | "detente" | "stop" | "basta" | "chiton" | "shh"
+            | "quieto" | "quieta" | "deja de hablar" | "para de hablar" | "stop talking"
+    )
+}
+
+fn is_confirm_phrase(words: &str) -> bool {
+    matches!(words, "si confirmo" | "confirmo" | "confirmar")
+}
+
+fn is_deny_phrase(words: &str) -> bool {
+    matches!(words, "no" | "cancela" | "cancelar")
+}
+
+/// Qué hacer con una entrada escrita o hablada.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    Stop,
+    Deny,
+    Approve,
+    IgnoreEcho,
+    NothingToConfirm,
+    Steer,
+    NewTurn,
+}
+
+fn route(words: &str, from_voice: bool, echo: bool, busy: bool, confirming: bool) -> Route {
+    if is_stop_phrase(words) {
+        Route::Stop
+    } else if confirming && is_deny_phrase(words) {
+        Route::Deny
+    } else if from_voice && is_confirm_phrase(words) {
+        // Las confirmaciones habladas nunca llegan al modelo.
+        match (confirming, echo) {
+            (false, _) => Route::NothingToConfirm,
+            (true, true) => Route::IgnoreEcho,
+            (true, false) => Route::Approve,
+        }
+    } else if busy {
+        Route::Steer
+    } else {
+        Route::NewTurn
+    }
+}
+
+/// Frases que el micrófono acepta sin wake word mientras JARVIS está activo.
+fn passes_without_wake(words: &str, busy: bool, speaking: bool, confirming: bool) -> bool {
+    ((busy || speaking || confirming) && matches!(words, "para" | "callate" | "silencio"))
+        || (confirming && (is_confirm_phrase(words) || is_deny_phrase(words)))
+}
+
+fn echo_risk(speaking: bool, ended_ago: Option<Duration>) -> bool {
+    speaking || ended_ago.is_some_and(|d| d < ECHO_GUARD)
+}
+
+fn resting_state(busy: bool) -> AssistantState {
+    if busy {
+        AssistantState::Thinking
+    } else {
+        AssistantState::Idle
+    }
+}
+
+/// Estado al empezar o terminar de hablar (`None`: no cambia). La grabación manda.
+fn after_speaking(now: AssistantState, speaking: bool, busy: bool) -> Option<AssistantState> {
+    if speaking {
+        (now != AssistantState::Recording && now != AssistantState::Speaking)
+            .then_some(AssistantState::Speaking)
+    } else {
+        (now == AssistantState::Speaking).then(|| resting_state(busy))
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Turnos
+// ─────────────────────────────────────────────────────────────────────
+
+fn handle_input(core: &Arc<Core>, text: String, from_voice: bool, echo: bool) {
     let text = text.trim().to_string();
     if text.is_empty() {
         return;
     }
+    if from_voice {
+        core.end_recording();
+    }
+    let busy = core.is_busy();
+    let words = phrase_words(&text, &core.config().wake_word);
 
-    if core.busy.load(Ordering::SeqCst) {
-        if !from_voice {
-            return; // la interfaz ya desactiva el envío mientras está ocupado
-        }
-        // Barge-in: interrumpir lo actual y procesar la nueva orden cuando termine.
-        core.interrupt();
-        let tx = core.cmd_tx.clone();
-        let c = core.clone();
-        tokio::spawn(async move {
-            for _ in 0..120 {
-                if !c.busy.load(Ordering::SeqCst) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+    match route(&words, from_voice, echo, busy, core.is_confirming()) {
+        // «Cállate» / «silencio» / «para»
+        Route::Stop => {
+            if from_voice {
+                core.events.emit(AppEvent::Transcript(text));
             }
-            let _ = tx.send(Command::VoiceTranscript(text));
-        });
-        return;
-    }
-
-    let norm = normalize(&text);
-
-    // «Cállate» / «silencio» / «para»
-    if is_stop_phrase(&norm) {
-        if from_voice {
-            core.events.emit(AppEvent::Transcript(text));
+            core.stop_all(Some("Detenido."));
+            if !busy {
+                core.events.emit(cancelled_response());
+            }
         }
-        if core.busy.load(Ordering::SeqCst) {
-            core.interrupt();
-        } else {
-            core.stop_speaking();
-            core.set_state(AssistantState::Idle);
-            core.events.emit(AppEvent::Response {
-                text: String::new(),
-                tools: vec![],
-                cancelled: true,
-            });
+        Route::Deny => {
+            core.confirm.deny_all();
+            core.events.status("Acción cancelada.");
         }
-        return;
+        Route::Approve => {
+            if core.confirm.resolve_voice(true) {
+                core.events.status("Confirmado.");
+            } else {
+                core.events
+                    .status("Esta acción es de riesgo alto: confírmela con un clic.");
+            }
+        }
+        Route::IgnoreEcho => core
+            .events
+            .status("No acepto confirmaciones mientras hablo; repítala."),
+        Route::NothingToConfirm => core.events.status("No hay nada que confirmar."),
+        Route::Steer => {
+            let Some(ctl) = core.current_turn() else { return };
+            if from_voice {
+                core.events.emit(AppEvent::Transcript(text.clone()));
+            }
+            ctl.push_steer(text);
+            core.events.status("Indicación recibida.");
+        }
+        Route::NewTurn => start_turn(core, text, from_voice),
     }
+}
 
+fn cancelled_response() -> AppEvent {
+    AppEvent::Response {
+        text: String::new(),
+        tools: vec![],
+        cancelled: true,
+    }
+}
+
+fn start_turn(core: &Arc<Core>, text: String, from_voice: bool) {
     core.stop_speaking();
     if from_voice {
         core.events.emit(AppEvent::Transcript(text.clone()));
     }
-    core.events.state(AssistantState::Thinking);
-
-    let task_id = core.next_task.fetch_add(1, Ordering::SeqCst) + 1;
-    let ctl = TurnControl::default();
-    *core.current.lock().unwrap() = Some((task_id, ctl.clone()));
+    let mut ctl = TurnControl::default();
+    // El bloqueo es persistente: todos los turnos comparten el mismo.
+    ctl.locked = core.locked.clone();
+    let turn = ctl.turn;
+    *core.current.write().unwrap() = Some(ctl.clone());
     core.busy.store(true, Ordering::SeqCst);
+    core.state
+        .store(AssistantState::Thinking.code(), Ordering::SeqCst);
+    core.events.state(AssistantState::Thinking);
 
     let core = core.clone();
     let agent = core.agent();
+    let events = core.events.clone();
+    let memory = core.memory.clone();
     tokio::spawn(async move {
-        // 1) Atajos locales instantáneos (sin LLM).
-        let a2 = agent.clone();
-        let t2 = text.clone();
-        let fast = tokio::task::spawn_blocking(move || {
-            fastpath::try_handle(&t2, &a2.tools, &a2.memory, &a2.config)
-        })
-        .await
-        .unwrap_or(None);
+        let work = tokio::spawn(async move {
+            // 1) Atajos locales instantáneos (sin LLM), salvo con las herramientas bloqueadas.
+            let fast = if ctl.locked.load(Ordering::SeqCst) {
+                None
+            } else {
+                let a2 = agent.clone();
+                let t2 = text.clone();
+                tokio::task::spawn_blocking(move || {
+                    fastpath::try_handle(&t2, &a2.tools, &a2.memory, &a2.config)
+                })
+                .await
+                .unwrap_or(None)
+            };
 
-        if let Some(resp) = fast {
-            core.memory.save_message("user", &text);
-            core.memory.save_message("assistant", &resp);
-            if !ctl.stopped() {
-                core.events.emit(AppEvent::Response {
-                    text: resp,
-                    tools: vec![],
-                    cancelled: false,
-                });
+            if let Some(resp) = fast {
+                memory.save_message("user", &text);
+                memory.save_message("assistant", &resp);
+                if ctl.cancel.load(Ordering::SeqCst) {
+                    events.emit(cancelled_response());
+                } else {
+                    events.emit(AppEvent::Response {
+                        text: resp,
+                        tools: vec![],
+                        cancelled: false,
+                    });
+                }
+            } else if ctl.cancel.load(Ordering::SeqCst) {
+                events.emit(cancelled_response());
+            } else {
+                agent.run(&text, &events, &ctl).await;
             }
-        } else if !ctl.stopped() {
-            agent.run(&text, &core.events, &ctl).await;
+        });
+        if let Err(e) = work.await {
+            tracing::error!("La tarea ha fallado: {e}");
+            core.events
+                .emit(AppEvent::Error("La tarea ha fallado.".into()));
+            core.events.emit(cancelled_response());
         }
-        core.finish_task(task_id);
+        core.finish_task(turn);
     });
 }
 
@@ -588,43 +847,72 @@ async fn forward_events(
     ui_tx: UnboundedSender<AppEvent>,
     tts: Option<TtsHandle>,
     tts_enabled: Arc<AtomicBool>,
+    current: CurrentTurn,
+    confirming: Arc<Mutex<HashSet<u64>>>,
 ) {
     let mut splitter = SentenceSplitter::new();
-    let mut streamed = false;
+    // Texto del turno ya entregado al TTS.
+    let mut streamed = String::new();
+    let stopped = || {
+        current
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| c.cancel.load(Ordering::SeqCst))
+    };
     while let Some(ev) = internal_rx.recv().await {
+        let voice = tts
+            .as_ref()
+            .filter(|_| tts_enabled.load(Ordering::Relaxed));
         match &ev {
+            AppEvent::ConfirmRequest { id, .. } => {
+                confirming.lock().unwrap().insert(*id);
+            }
+            AppEvent::ConfirmClosed { id } => {
+                confirming.lock().unwrap().remove(id);
+            }
+            // Nuevo paso del agente: decir lo que quedaba a medias.
             AppEvent::State(AssistantState::Thinking) => {
-                splitter = SentenceSplitter::new();
-                streamed = false;
+                if let (Some(t), Some(rest)) = (voice, splitter.flush()) {
+                    if !stopped() {
+                        t.speak(rest);
+                    }
+                }
             }
             AppEvent::Delta(d) => {
-                if tts_enabled.load(Ordering::Relaxed) {
-                    if let Some(t) = &tts {
-                        for s in splitter.push(d) {
-                            t.speak(s);
-                        }
-                        streamed = true;
+                if let Some(t) = voice.filter(|_| !stopped()) {
+                    for s in splitter.push(d) {
+                        t.speak(s);
                     }
+                    streamed.push_str(d);
                 }
             }
             AppEvent::Response {
                 text, cancelled, ..
             } => {
-                if let Some(t) = &tts {
-                    if *cancelled {
+                if *cancelled {
+                    if let Some(t) = &tts {
                         t.stop();
-                    } else if tts_enabled.load(Ordering::Relaxed) {
-                        if streamed {
-                            if let Some(rest) = splitter.flush() {
-                                t.speak(rest);
-                            }
-                        } else if !text.trim().is_empty() {
+                    }
+                } else if let Some(t) = voice {
+                    if streamed.is_empty() {
+                        if !text.trim().is_empty() {
                             t.speak(text.clone());
+                        }
+                    } else {
+                        if let Some(rest) = splitter.flush() {
+                            t.speak(rest);
+                        }
+                        // Lo añadido al final sin streaming (p. ej. «Tarea incompleta»).
+                        if let Some(extra) = text.strip_prefix(streamed.trim()) {
+                            if !extra.trim().is_empty() {
+                                t.speak(extra.trim().to_string());
+                            }
                         }
                     }
                 }
                 splitter = SentenceSplitter::new();
-                streamed = false;
+                streamed.clear();
             }
             _ => {}
         }
@@ -670,8 +958,6 @@ fn load_voice_engine(
 
 fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f32>>, preload: bool) {
     let events = core.events.clone();
-    let state = core.state.clone();
-    let busy = core.busy.clone();
     let wake_enabled = core.wake_enabled.clone();
     let ptt = core.ptt.clone();
     let cmd_tx = core.cmd_tx.clone();
@@ -694,6 +980,9 @@ fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f
             };
             let mut engine_failed = preload && engine.is_none();
             let mut awaiting_until: Option<Instant> = None;
+            // Frase en curso: cuándo empezó y si entonces podía ser eco.
+            let mut speech_at: Option<Instant> = None;
+            let mut echo_at_start = false;
 
             loop {
                 // Releer ajustes de voz por si cambiaron desde la ventana de Ajustes.
@@ -723,6 +1012,20 @@ fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f
                 }
                 applied = current;
 
+                // Push-to-talk sin voz: no dejar la grabación abierta.
+                let expired = core
+                    .ptt_deadline
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|t| Instant::now() >= t);
+                // Una frase dura como mucho 15 s: si hay una en curso, se espera.
+                let talking = speech_at.is_some_and(|t| t.elapsed() < Duration::from_secs(16));
+                if expired && !talking && ptt.load(Ordering::SeqCst) {
+                    core.set_ptt(false);
+                    core.end_recording();
+                    events.status("No le he oído nada.");
+                }
+
                 match audio_rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(samples) => {
                         if engine.is_none() && !engine_failed {
@@ -732,10 +1035,23 @@ fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f
                             }
                         }
                         let Some(eng) = engine.as_mut() else {
+                            if ptt.load(Ordering::SeqCst) {
+                                core.set_ptt(false);
+                                core.end_recording();
+                            }
                             continue;
                         };
                         for ev in segmenter.feed(&samples) {
-                            let VadEvent::Segment(audio) = ev else { continue };
+                            let audio = match ev {
+                                VadEvent::SpeechStart => {
+                                    speech_at = Some(Instant::now());
+                                    echo_at_start = core.echo_now();
+                                    continue;
+                                }
+                                VadEvent::Segment(audio) => audio,
+                            };
+                            speech_at = None;
+                            let echo = echo_at_start || core.is_speaking();
                             let is_ptt = ptt.swap(false, Ordering::SeqCst);
                             let text = match eng.transcribe(&audio) {
                                 Ok(t) => t,
@@ -745,17 +1061,16 @@ fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f
                                         "Voz: {}",
                                         truncate_chars(&e.to_string(), 160)
                                     )));
+                                    if is_ptt {
+                                        core.end_recording();
+                                    }
                                     continue;
                                 }
                             };
                             let text = text.trim().to_string();
                             if text.is_empty() {
-                                if is_ptt
-                                    && state.load(Ordering::SeqCst)
-                                        == AssistantState::Recording.code()
-                                {
-                                    state.store(AssistantState::Idle.code(), Ordering::SeqCst);
-                                    events.emit(AppEvent::State(AssistantState::Idle));
+                                if is_ptt {
+                                    core.end_recording();
                                     events.status("No le he oído nada.");
                                 }
                                 continue;
@@ -766,31 +1081,38 @@ fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f
                             let in_window = awaiting_until
                                 .map(|t| Instant::now() < t)
                                 .unwrap_or(false);
+                            let send = |t: String| {
+                                let _ = cmd_tx.send(Command::VoiceTranscript(t, echo));
+                            };
 
                             if is_ptt {
-                                let _ = cmd_tx.send(Command::VoiceTranscript(text));
+                                send(text);
                             } else if has_wake && wake_enabled.load(Ordering::Relaxed) {
-                                // Barge-in si estaba hablando u ocupado.
-                                if state.load(Ordering::SeqCst) == AssistantState::Speaking.code()
-                                    || busy.load(Ordering::SeqCst)
-                                {
-                                    let _ = cmd_tx.send(Command::Interrupt);
+                                // Barge-in: calla, pero no interrumpe la tarea en curso.
+                                if core.is_speaking() {
+                                    core.stop_speaking();
                                 }
                                 let rest = strip_wake(&text, &wake);
                                 if rest.chars().filter(|c| c.is_alphanumeric()).count() >= 2 {
                                     awaiting_until = None;
-                                    let _ = cmd_tx.send(Command::VoiceTranscript(rest));
+                                    send(rest);
                                 } else {
                                     awaiting_until = Some(Instant::now() + Duration::from_secs(8));
-                                    if !busy.load(Ordering::SeqCst) {
-                                        state.store(AssistantState::Listening.code(), Ordering::SeqCst);
-                                        events.emit(AppEvent::State(AssistantState::Listening));
+                                    if !core.is_busy() {
+                                        core.set_state(AssistantState::Listening);
                                         events.status("Le escucho…");
                                     }
                                 }
-                            } else if in_window {
+                            } else if in_window
+                                || passes_without_wake(
+                                    &phrase_words(&text, &wake),
+                                    core.is_busy(),
+                                    core.is_speaking(),
+                                    core.is_confirming(),
+                                )
+                            {
                                 awaiting_until = None;
-                                let _ = cmd_tx.send(Command::VoiceTranscript(text));
+                                send(text);
                             }
                         }
                     }
@@ -798,12 +1120,8 @@ fn spawn_voice_worker(core: Arc<Core>, audio_rx: std::sync::mpsc::Receiver<Vec<f
                         if let Some(t) = awaiting_until {
                             if Instant::now() >= t {
                                 awaiting_until = None;
-                                if state.load(Ordering::SeqCst)
-                                    == AssistantState::Listening.code()
-                                    && !busy.load(Ordering::SeqCst)
-                                {
-                                    state.store(AssistantState::Idle.code(), Ordering::SeqCst);
-                                    events.emit(AppEvent::State(AssistantState::Idle));
+                                if core.state_now() == AssistantState::Listening {
+                                    core.set_state(resting_state(core.is_busy()));
                                 }
                             }
                         }
@@ -891,11 +1209,75 @@ mod tests {
         assert_eq!(strip_wake("oye Jarvis dime la hora", "jarvis"), "oye dime la hora");
     }
 
+    fn words(text: &str) -> String {
+        phrase_words(text, "jarvis")
+    }
+
     #[test]
     fn recognizes_stop_phrases() {
-        assert!(is_stop_phrase("callate"));
-        assert!(is_stop_phrase("silencio"));
-        assert!(is_stop_phrase("deja de hablar"));
-        assert!(!is_stop_phrase("abre la calculadora"));
+        for t in ["¡Cállate!", "Silencio.", "Para.", "Jarvis, para", "para, Jarvis", "deja de hablar"] {
+            assert!(is_stop_phrase(&words(t)), "{t}");
+        }
+        for t in ["abre la calculadora", "para mañana a las ocho", "dile que se calle"] {
+            assert!(!is_stop_phrase(&words(t)), "{t}");
+        }
+    }
+
+    #[test]
+    fn classifies_confirmation_phrases() {
+        for t in ["Sí, confirmo.", "Confirmo", "confirmar", "Jarvis, sí confirmo"] {
+            assert!(is_confirm_phrase(&words(t)), "{t}");
+        }
+        for t in ["sí", "no confirmo", "confirmo que no", "sí, confirmo la reserva"] {
+            assert!(!is_confirm_phrase(&words(t)), "{t}");
+        }
+        assert!(is_deny_phrase(&words("No.")));
+        assert!(is_deny_phrase(&words("Jarvis, cancela")));
+        assert!(!is_deny_phrase(&words("no, mejor abre Chrome")));
+    }
+
+    #[test]
+    fn routes_input_when_busy_and_confirming() {
+        let r = |t: &str, voice, echo, busy, confirming| {
+            route(&words(t), voice, echo, busy, confirming)
+        };
+        assert_eq!(r("abre Chrome", false, false, false, false), Route::NewTurn);
+        assert_eq!(r("mejor en Edge", false, false, true, false), Route::Steer);
+        assert_eq!(r("mejor en Edge", true, false, true, false), Route::Steer);
+        assert_eq!(r("para", false, false, true, false), Route::Stop);
+        assert_eq!(r("para", true, true, true, true), Route::Stop);
+        assert_eq!(r("no", true, true, true, true), Route::Deny);
+        assert_eq!(r("cancela", false, false, true, true), Route::Deny);
+        assert_eq!(r("no", false, false, false, false), Route::NewTurn);
+        assert_eq!(r("sí, confirmo", true, false, true, true), Route::Approve);
+        assert_eq!(r("sí, confirmo", true, true, true, true), Route::IgnoreEcho);
+        assert_eq!(r("confirmo", true, false, true, false), Route::NothingToConfirm);
+        // Escrito no aprueba nada: hace falta el clic.
+        assert_eq!(r("confirmo", false, false, true, true), Route::Steer);
+    }
+
+    #[test]
+    fn wake_free_phrases_only_when_active() {
+        assert!(!passes_without_wake("para", false, false, false));
+        assert!(passes_without_wake("para", true, false, false));
+        assert!(passes_without_wake("silencio", false, true, false));
+        assert!(!passes_without_wake("basta", true, true, false));
+        assert!(!passes_without_wake("confirmo", true, true, false));
+        assert!(passes_without_wake("si confirmo", true, false, true));
+        assert!(passes_without_wake("no", true, false, true));
+    }
+
+    #[test]
+    fn echo_guard_and_speaking_states() {
+        use AssistantState::*;
+        assert!(echo_risk(true, None));
+        assert!(echo_risk(false, Some(Duration::from_millis(699))));
+        assert!(!echo_risk(false, Some(Duration::from_millis(700))));
+        assert!(!echo_risk(false, None));
+        assert_eq!(after_speaking(Speaking, false, true), Some(Thinking));
+        assert_eq!(after_speaking(Speaking, false, false), Some(Idle));
+        assert_eq!(after_speaking(Thinking, false, false), None);
+        assert_eq!(after_speaking(Thinking, true, true), Some(Speaking));
+        assert_eq!(after_speaking(Recording, true, false), None);
     }
 }
