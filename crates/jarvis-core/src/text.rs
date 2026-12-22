@@ -29,6 +29,16 @@ pub fn normalize(s: &str) -> String {
     out.trim().to_string()
 }
 
+/// Normaliza una orden de voz o texto para compararla: como `normalize`, pero además
+/// quita la puntuación y los espacios de los extremos («¿Silencio?» -> «silencio»).
+/// La puntuación interna se conserva.
+pub fn normalize_command(s: &str) -> String {
+    const EDGE: &[char] = &['¿', '?', '¡', '!', '.', ',', ';', ':'];
+    normalize(s)
+        .trim_matches(|c: char| c.is_whitespace() || EDGE.contains(&c))
+        .to_string()
+}
+
 /// Recorta a `max` caracteres (seguro con UTF-8) añadiendo «…» si se corta.
 pub fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -181,6 +191,15 @@ mod tests {
     #[test]
     fn normalizes_accents() {
         assert_eq!(normalize("  ¿Qué   TAL, señor? "), "¿que tal, senor?");
+    }
+
+    #[test]
+    fn command_strips_edge_punctuation_only() {
+        assert_eq!(normalize_command("Silencio."), "silencio");
+        assert_eq!(normalize_command("¿Qué hora es?"), "que hora es");
+        assert_eq!(normalize_command(" ¡Gracias! "), "gracias");
+        assert_eq!(normalize_command("¿a qué hora juega el Madrid?"), "a que hora juega el madrid");
+        assert_eq!(normalize_command("pon 3,5 cosas"), "pon 3,5 cosas");
     }
 
     #[test]

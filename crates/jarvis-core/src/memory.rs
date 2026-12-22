@@ -13,6 +13,19 @@ pub struct Fact {
     pub created_at: String,
 }
 
+/// Máximo de hechos que `forget` borra de una vez; con más coincidencias la consulta
+/// es demasiado vaga y no se borra nada.
+pub const MAX_FORGET_MATCHES: usize = 3;
+
+/// Palabras útiles de una consulta: normalizadas, de al menos 3 letras.
+fn query_terms(query: &str) -> Vec<String> {
+    normalize(query)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(|w| w.to_string())
+        .collect()
+}
+
 pub struct Memory {
     conn: Mutex<Connection>,
 }
@@ -138,11 +151,7 @@ impl Memory {
 
     /// Busca hechos por palabras clave (sin distinguir acentos ni mayúsculas).
     pub fn recall(&self, query: &str, limit: usize) -> Vec<Fact> {
-        let terms: Vec<String> = normalize(query)
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.chars().count() >= 3)
-            .map(|w| w.to_string())
-            .collect();
+        let terms = query_terms(query);
         let all = self.facts(500);
         if terms.is_empty() {
             let mut all = all;
@@ -166,10 +175,28 @@ impl Memory {
         scored.into_iter().take(limit).map(|(_, f)| f).collect()
     }
 
+    /// Hechos que coinciden con TODAS las palabras de la consulta. Una consulta sin
+    /// palabras útiles (todas de menos de 3 letras) no coincide con nada.
+    pub fn forget_candidates(&self, query: &str) -> Vec<Fact> {
+        let terms = query_terms(query);
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        self.facts(100_000)
+            .into_iter()
+            .filter(|f| {
+                let norm = normalize(&f.content);
+                terms.iter().all(|t| norm.contains(t.as_str()))
+            })
+            .collect()
+    }
+
     /// Olvida los hechos que coincidan con la consulta. Devuelve cuántos borró.
+    /// Si la consulta no es concreta (0 coincidencias o más de `MAX_FORGET_MATCHES`),
+    /// no borra nada y devuelve 0.
     pub fn forget(&self, query: &str) -> usize {
-        let matches = self.recall(query, 50);
-        if matches.is_empty() {
+        let matches = self.forget_candidates(query);
+        if matches.is_empty() || matches.len() > MAX_FORGET_MATCHES {
             return 0;
         }
         let conn = self.conn.lock().unwrap();
