@@ -43,6 +43,17 @@ Lee también [SEGURIDAD.md](SEGURIDAD.md): explica qué protege JARVIS y, sobre 
 - **Contenido externo no fiable:** si la orden se apoya en texto de una página o un documento, las acciones sensibles exigen confirmación de riesgo alto.
 - **Confirmaciones por voz:** «confirmo» o «sí, confirmo» aprueban solo acciones de riesgo bajo. Las de riesgo alto requieren el botón. «No» o «cancela» deniegan.
 
+#### Cambios de comportamiento de la última revisión de seguridad
+
+Estas reglas se añadieron tras una revisión adversaria. Son de **mejor esfuerzo**: dependen de lo que Windows, el OCR y UI Automation dejan ver, y no son una garantía.
+
+- **Menú Inicio, búsqueda y barra de tareas:** no se escribe, no se pulsan teclas sueltas y no se pega en ellos. Para abrir programas se usa `open_app`.
+- **Explorador de archivos y escritorio, y cuadros de diálogo clásicos:** solo son libres unas pocas teclas (flechas, Inicio/Fin, Tab, Esc, Retroceso, `Ctrl+C/L/F/N`, `Alt+flechas`, `Alt+Tab`, tecla Windows). Cualquier otra tecla y cualquier texto piden confirmación. En los diálogos, las rutas tecleadas pasan por las mismas reglas que los archivos.
+- **Aplicaciones Electron:** cuentan como navegadores y piden más confirmaciones.
+- **Intérpretes** (Python, IDLE, Node, R, RStudio, MATLAB) se tratan como consolas: se bloquean.
+- **Botones que solo muestran un precio** (por ejemplo «19,99 €») se bloquean en navegadores y tiendas. Fuera de ellos piden confirmación.
+- **Voz mientras JARVIS habla:** las órdenes que el micrófono capta mientras JARVIS habla (y 0,7 s después) se descartan; solo sirven para parar o denegar. Para dar otra orden, espera a que termine o usa pulsar-para-hablar.
+
 ### Control en curso
 
 - **Botón Detener**, **atajo `Ctrl+Shift+K`** (`stop_hotkey`), **doble Esc** y **movimiento deliberado del ratón** (`takeover_mouse`, `takeover_double_esc`; solo en Windows). Todos cancelan la tarea, deniegan confirmaciones y callan la voz.
