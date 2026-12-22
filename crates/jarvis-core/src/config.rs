@@ -2,14 +2,35 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Modelo por defecto de NVIDIA NIM (build.nvidia.com) con tool calling.
-pub const NVIDIA_DEFAULT_MODEL: &str = "nvidia/nemotron-3.5-lightning-30b-a3b";
+pub const NVIDIA_DEFAULT_MODEL: &str = "qwen/qwen4-35b-a3b";
+
+/// Versión actual del esquema de `config.json`. Un fichero sin `config_version`
+/// se considera de la versión 0 (anterior) y se migra al cargarlo.
+pub const CONFIG_VERSION: u32 = 2;
+
+/// Modelos NVIDIA que fueron el valor por defecto en versiones anteriores y
+/// que la migración (solo para `config_version < 2`) sustituye por el actual.
+const NVIDIA_LEGACY_DEFAULTS: [&str; 2] = [
+    "nvidia/nemotron-3.5-bolt-e4b",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+];
+
+/// Valor de `config_version` cuando el fichero no lo trae (versión anterior).
+fn legacy_version() -> u32 {
+    0
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Versión del esquema de este fichero (ver `CONFIG_VERSION`).
+    #[serde(default = "legacy_version")]
+    pub config_version: u32,
     /// Cómo llama JARVIS al usuario.
     pub user_name: String,
     /// Idioma de respuesta y de voz ("es", "en", ...).
@@ -26,9 +47,13 @@ pub struct Config {
     pub github_model: String,
     pub gemini_api_key: String,
     pub gemini_model: String,
-    /// NVIDIA NIM (build.nvidia.com): clave `nvapi-...` y modelo, p. ej. "nvidia/nemotron-3.5-lightning-30b-a3b".
+    /// NVIDIA NIM (build.nvidia.com): clave `nvapi-...` y modelo, p. ej. "qwen/qwen4-35b-a3b".
     pub nvidia_api_key: String,
     pub nvidia_model: String,
+    /// Razonamiento del modelo NVIDIA ("off" por defecto).
+    pub nvidia_thinking: String,
+    /// Límite de tokens de salida por respuesta del LLM.
+    pub llm_max_tokens: u32,
 
     pub llm_timeout_secs: u64,
     pub max_agent_steps: usize,
@@ -58,25 +83,41 @@ pub struct Config {
     pub always_on_top: bool,
     /// Atajo global para mostrar/ocultar el HUD (formato "ctrl+shift+j").
     pub hotkey: String,
+    /// Atajo global para detener al agente (formato "ctrl+shift+k").
+    pub stop_hotkey: String,
+    /// Permitir que el agente tome el control del ratón.
+    pub takeover_mouse: bool,
+    /// Doble Esc para tomar el control del agente.
+    pub takeover_double_esc: bool,
+    /// Rutas adicionales que el agente no debe borrar ni modificar.
+    pub extra_protected_paths: Vec<String>,
+
+    /// Claves que se tomaron de variables de entorno al cargar: (campo, valor).
+    /// No se persisten en `config.json` (ver `save`).
+    #[serde(skip)]
+    env_keys: Vec<(&'static str, String)>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
+            config_version: CONFIG_VERSION,
             user_name: "Señor".into(),
             language: "es".into(),
             brain_mode: "auto".into(),
             ollama_host: "http://localhost:11434".into(),
             ollama_model: "qwen2.5:7b".into(),
-            cloud_provider: "github".into(),
+            cloud_provider: "nvidia".into(),
             github_token: String::new(),
             github_model: "gpt-4o-mini".into(),
             gemini_api_key: String::new(),
             gemini_model: "gemini-2.5-flash".into(),
             nvidia_api_key: String::new(),
             nvidia_model: NVIDIA_DEFAULT_MODEL.into(),
-            llm_timeout_secs: 90,
-            max_agent_steps: 16,
+            nvidia_thinking: "off".into(),
+            llm_max_tokens: 4096,
+            llm_timeout_secs: 120,
+            max_agent_steps: 25,
             temperature: 0.4,
             wake_word: "jarvis".into(),
             wake_word_enabled: true,
@@ -91,6 +132,11 @@ impl Default for Config {
             confirm_dangerous: true,
             always_on_top: false,
             hotkey: "ctrl+shift+j".into(),
+            stop_hotkey: "ctrl+shift+k".into(),
+            takeover_mouse: true,
+            takeover_double_esc: true,
+            extra_protected_paths: Vec::new(),
+            env_keys: Vec::new(),
         }
     }
 }
@@ -189,37 +235,55 @@ pub struct CloudCreds {
 impl Config {
     /// Carga `data/config.json` (lo crea con valores por defecto si no existe)
     /// y aplica variables de entorno para las claves.
+    ///
+    /// - Si el JSON no es válido, el fichero se renombra a `config.invalid-<ts>.json`
+    ///   antes de escribir los valores por defecto.
+    /// - Si el fichero es de una versión anterior (`config_version < 2`), se migra
+    ///   y se guarda. Las claves que vienen solo del entorno no se escriben.
     pub fn load(paths: &Paths) -> Self {
         let mut cfg: Config = if paths.config_file.exists() {
-            match fs::read_to_string(&paths.config_file)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Config>(&s).ok())
-            {
-                Some(c) => c,
-                None => {
-                    tracing::warn!(
-                        "data/config.json no es válido; se usan los valores por defecto"
-                    );
+            match fs::read_to_string(&paths.config_file) {
+                Ok(raw) => match serde_json::from_str::<Config>(&raw) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::warn!(
+                            "data/config.json no es válido ({e}); se guarda una copia y se usan los valores por defecto"
+                        );
+                        let c = Config::default();
+                        if archive_invalid(&paths.config_file) {
+                            write_defaults(&c, paths);
+                        }
+                        c
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!("No se pudo leer data/config.json: {e}; se usan los valores por defecto");
                     Config::default()
                 }
             }
         } else {
             let c = Config::default();
-            let _ = paths.ensure();
-            if let Err(e) = c.save(&paths.config_file) {
-                tracing::warn!("No se pudo crear data/config.json: {e}");
-            } else {
-                tracing::info!("Configuración inicial creada en {}", paths.config_file.display());
-            }
+            write_defaults(&c, paths);
             c
         };
 
+        if cfg.migrate_legacy() {
+            match cfg.save(&paths.config_file) {
+                Ok(()) => tracing::info!("data/config.json migrado a la versión {CONFIG_VERSION}"),
+                Err(e) => tracing::warn!("No se pudo guardar la migración de data/config.json: {e}"),
+            }
+        }
+
         // Variables de entorno (tienen prioridad si la config está vacía)
-        apply_env(&mut cfg.github_token, "GITHUB_TOKEN");
-        apply_env(&mut cfg.gemini_api_key, "GEMINI_API_KEY");
-        apply_env(&mut cfg.nvidia_api_key, "NVIDIA_API_KEY");
-        apply_env(&mut cfg.nvidia_api_key, "NVIDIA_NIM_API_KEY");
-        apply_env(&mut cfg.ollama_host, "OLLAMA_HOST");
+        apply_env(&mut cfg, "github_token", "GITHUB_TOKEN");
+        apply_env(&mut cfg, "gemini_api_key", "GEMINI_API_KEY");
+        apply_env(&mut cfg, "nvidia_api_key", "NVIDIA_API_KEY");
+        apply_env(&mut cfg, "nvidia_api_key", "NVIDIA_NIM_API_KEY");
+        if let Some(v) = env_value("OLLAMA_HOST") {
+            if cfg.ollama_host.trim().is_empty() {
+                cfg.ollama_host = v;
+            }
+        }
         if let Ok(v) = std::env::var("JARVIS_MODE") {
             if !v.is_empty() {
                 cfg.brain_mode = v;
@@ -227,6 +291,32 @@ impl Config {
         }
         cfg.normalize_fields();
         cfg
+    }
+
+    /// Migra un fichero anterior a `CONFIG_VERSION`. Solo actúa si `config_version < 2`:
+    /// el modelo NVIDIA vacío o un nemotron antiguo pasa a Qwen, el timeout 90 s pasa a
+    /// 120 s y 8 o 16 pasos pasan a 25. Después de migrar, cualquier modelo elegido se respeta.
+    /// Devuelve `true` si había que migrar.
+    pub fn migrate_legacy(&mut self) -> bool {
+        if self.config_version >= CONFIG_VERSION {
+            return false;
+        }
+        let model = self.nvidia_model.trim();
+        if model.is_empty()
+            || NVIDIA_LEGACY_DEFAULTS
+                .iter()
+                .any(|m| model.eq_ignore_ascii_case(m))
+        {
+            self.nvidia_model = NVIDIA_DEFAULT_MODEL.into();
+        }
+        if self.llm_timeout_secs == 90 {
+            self.llm_timeout_secs = 120;
+        }
+        if self.max_agent_steps == 8 || self.max_agent_steps == 16 {
+            self.max_agent_steps = 25;
+        }
+        self.config_version = CONFIG_VERSION;
+        true
     }
 
     pub fn normalize_fields(&mut self) {
@@ -260,21 +350,16 @@ impl Config {
         if self.gemini_model.is_empty() {
             self.gemini_model = "gemini-2.5-flash".into();
         }
+        // El modelo elegido por el usuario se respeta; solo se rellena si está vacío.
         self.nvidia_model = self.nvidia_model.trim().to_string();
-        // Antiguos modelos por defecto: nemotron-3.5-bolt-e4b se colgaba en
-        // chat/completions y qwen/qwen4-35b-a3b tarda más de 90 s (agotaba el
-        // tiempo). Se migran al modelo actual para que NVIDIA NIM funcione.
-        let old_default = [
-            "nvidia/nemotron-3.5-bolt-e4b",
-            "qwen/qwen4-35b-a3b",
-        ];
-        if self.nvidia_model.is_empty()
-            || old_default
-                .iter()
-                .any(|m| self.nvidia_model.eq_ignore_ascii_case(m))
-        {
+        if self.nvidia_model.is_empty() {
             self.nvidia_model = NVIDIA_DEFAULT_MODEL.into();
         }
+        self.nvidia_thinking = self.nvidia_thinking.trim().to_lowercase();
+        if self.nvidia_thinking.is_empty() {
+            self.nvidia_thinking = "off".into();
+        }
+        self.llm_max_tokens = self.llm_max_tokens.clamp(256, 32_768);
         // Limpiar barra final del host de Ollama
         self.ollama_host = self.ollama_host.trim().to_string();
         while self.ollama_host.ends_with('/') {
@@ -288,9 +373,8 @@ impl Config {
             self.ollama_model = "qwen2.5:7b".into();
         }
         self.llm_timeout_secs = self.llm_timeout_secs.clamp(10, 600);
-        // El antiguo valor por defecto (8) se queda corto en tareas con OCR y navegador.
-        if self.max_agent_steps == 0 || self.max_agent_steps == 8 {
-            self.max_agent_steps = 16;
+        if self.max_agent_steps == 0 {
+            self.max_agent_steps = 25;
         }
         self.max_agent_steps = self.max_agent_steps.clamp(6, 50);
         self.temperature = self.temperature.clamp(0.0, 2.0);
@@ -320,14 +404,62 @@ impl Config {
         if self.hotkey.is_empty() {
             self.hotkey = "ctrl+shift+j".into();
         }
+        self.stop_hotkey = self.stop_hotkey.trim().to_lowercase();
+        if self.stop_hotkey.is_empty() {
+            self.stop_hotkey = "ctrl+shift+k".into();
+        }
+        self.extra_protected_paths = self
+            .extra_protected_paths
+            .iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
     }
 
+    /// Guarda la configuración con escritura atómica (fichero temporal + renombrado).
+    /// Las claves que vinieron solo de variables de entorno no se escriben, salvo
+    /// que el usuario las haya cambiado después.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fs::write(path, json)
+        let json = serde_json::to_string_pretty(&self.without_env_keys())
+            .map_err(std::io::Error::other)?;
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "config.json".into());
+        let tmp = path.with_file_name(format!("{file_name}.tmp"));
+        let written = (|| -> std::io::Result<()> {
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(json.as_bytes())?;
+            f.sync_all()
+        })();
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+    }
+
+    /// Copia de la configuración sin las claves que vinieron del entorno y no han cambiado.
+    fn without_env_keys(&self) -> Config {
+        let mut c = self.clone();
+        for (field, env_value) in &self.env_keys {
+            let slot = match *field {
+                "github_token" => &mut c.github_token,
+                "gemini_api_key" => &mut c.gemini_api_key,
+                "nvidia_api_key" => &mut c.nvidia_api_key,
+                _ => continue,
+            };
+            if slot.trim() == env_value.as_str() {
+                slot.clear();
+            }
+        }
+        c.env_keys.clear();
+        c
     }
 
     /// Credenciales cloud con clave configurada, en orden de preferencia.
@@ -367,13 +499,59 @@ impl Config {
     }
 }
 
-fn apply_env(field: &mut String, var: &str) {
-    if field.trim().is_empty() {
-        if let Ok(v) = std::env::var(var) {
-            if !v.trim().is_empty() {
-                *field = v.trim().to_string();
-            }
+/// Escribe los valores por defecto en `config.json` (sin fallar la carga si no se puede).
+fn write_defaults(c: &Config, paths: &Paths) {
+    let _ = paths.ensure();
+    if let Err(e) = c.save(&paths.config_file) {
+        tracing::warn!("No se pudo crear data/config.json: {e}");
+    } else {
+        tracing::info!("Configuración inicial creada en {}", paths.config_file.display());
+    }
+}
+
+/// Renombra un `config.json` inválido a `config.invalid-<unix ts>.json`.
+/// Devuelve `false` si no se pudo renombrar (en ese caso no se debe sobrescribir).
+fn archive_invalid(file: &Path) -> bool {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let target = file.with_file_name(format!("config.invalid-{ts}.json"));
+    match fs::rename(file, &target) {
+        Ok(()) => {
+            tracing::warn!("Copia del config inválido en {}", target.display());
+            true
         }
+        Err(e) => {
+            tracing::warn!("No se pudo apartar el config inválido: {e}");
+            false
+        }
+    }
+}
+
+/// Valor no vacío de una variable de entorno, sin espacios.
+fn env_value(var: &str) -> Option<String> {
+    std::env::var(var)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Si el campo de clave está vacío y existe la variable de entorno, la usa y la recuerda
+/// para no persistirla.
+fn apply_env(cfg: &mut Config, field: &'static str, var: &str) {
+    let slot = match field {
+        "github_token" => &mut cfg.github_token,
+        "gemini_api_key" => &mut cfg.gemini_api_key,
+        "nvidia_api_key" => &mut cfg.nvidia_api_key,
+        _ => return,
+    };
+    if !slot.trim().is_empty() {
+        return;
+    }
+    if let Some(v) = env_value(var) {
+        *slot = v.clone();
+        cfg.env_keys.push((field, v));
     }
 }
 
@@ -381,18 +559,250 @@ fn apply_env(field: &mut String, var: &str) {
 mod tests {
     use super::*;
 
+    /// Rutas dentro de un directorio temporal propio de cada test.
+    fn temp_paths(name: &str) -> Paths {
+        let base = std::env::temp_dir().join(format!(
+            "jarvis-cfg-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        Paths {
+            data: base.clone(),
+            logs: base.join("logs"),
+            models: base.join("models"),
+            screenshots: base.join("screenshots"),
+            config_file: base.join("config.json"),
+            memory_db: base.join("memory.db"),
+            base,
+        }
+    }
+
     #[test]
     fn default_config_is_valid_json() {
         let c = Config::default();
         let s = serde_json::to_string(&c).unwrap();
         let back: Config = serde_json::from_str(&s).unwrap();
         assert_eq!(back.brain_mode, "auto");
-        assert_eq!(back.cloud_provider, "github");
+        assert_eq!(back.cloud_provider, "nvidia");
+        assert_eq!(back.config_version, CONFIG_VERSION);
+        assert!(!s.contains("env_keys"));
+    }
+
+    #[test]
+    fn new_install_defaults() {
+        let c = Config::default();
+        assert_eq!(c.config_version, 2);
+        assert_eq!(c.cloud_provider, "nvidia");
+        assert_eq!(c.llm_timeout_secs, 120);
+        assert_eq!(c.max_agent_steps, 25);
+        assert_eq!(c.nvidia_thinking, "off");
+        assert_eq!(c.llm_max_tokens, 4096);
+        assert_eq!(c.stop_hotkey, "ctrl+shift+k");
+        assert!(c.takeover_mouse);
+        assert!(c.takeover_double_esc);
+        assert!(c.extra_protected_paths.is_empty());
+    }
+
+    #[test]
+    fn missing_config_version_is_legacy_zero() {
+        // Un JSON sin `config_version` es de la versión 0, no de la actual.
+        let c: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(c.config_version, 0);
+        assert_eq!(c.cloud_provider, "nvidia");
+        // Los campos nuevos que faltan toman su valor por defecto.
+        assert_eq!(c.stop_hotkey, "ctrl+shift+k");
+        assert_eq!(c.llm_max_tokens, 4096);
+    }
+
+    #[test]
+    fn nvidia_default_is_qwen_and_not_rewritten() {
+        assert_eq!(NVIDIA_DEFAULT_MODEL, "qwen/qwen4-35b-a3b");
+        assert_eq!(Config::default().nvidia_model, "qwen/qwen4-35b-a3b");
+        // normalize ya no reescribe el modelo elegido, ni siquiera un nemotron.
+        let mut c = Config::default();
+        c.nvidia_model = "nvidia/nemotron-3.5-lightning-30b-a3b".into();
+        c.normalize_fields();
+        assert_eq!(c.nvidia_model, "nvidia/nemotron-3.5-lightning-30b-a3b");
+        c.nvidia_model = "  nvidia/nemotron-3.5-bolt-e4b ".into();
+        c.normalize_fields();
+        assert_eq!(c.nvidia_model, "nvidia/nemotron-3.5-bolt-e4b");
+        // Vacío sí se rellena con el valor por defecto.
+        c.nvidia_model = "  ".into();
+        c.normalize_fields();
+        assert_eq!(c.nvidia_model, "qwen/qwen4-35b-a3b");
+    }
+
+    #[test]
+    fn migration_only_runs_for_old_versions() {
+        // Versión 0: nemotron -> qwen, 90 s -> 120 s, 8 pasos -> 25.
+        let mut old = Config::default();
+        old.config_version = 0;
+        old.nvidia_model = "nvidia/nemotron-3.5-lightning-30b-a3b".into();
+        old.llm_timeout_secs = 90;
+        old.max_agent_steps = 8;
+        assert!(old.migrate_legacy());
+        assert_eq!(old.nvidia_model, NVIDIA_DEFAULT_MODEL);
+        assert_eq!(old.llm_timeout_secs, 120);
+        assert_eq!(old.max_agent_steps, 25);
+        assert_eq!(old.config_version, CONFIG_VERSION);
+        // Una segunda migración no hace nada.
+        assert!(!old.migrate_legacy());
+    }
+
+    #[test]
+    fn migration_maps_bolt_empty_and_16_steps() {
+        let mut c = Config::default();
+        c.config_version = 1;
+        c.nvidia_model = "nvidia/nemotron-3.5-bolt-e4b".into();
+        c.max_agent_steps = 16;
+        assert!(c.migrate_legacy());
+        assert_eq!(c.nvidia_model, NVIDIA_DEFAULT_MODEL);
+        assert_eq!(c.max_agent_steps, 25);
+
+        let mut e = Config::default();
+        e.config_version = 0;
+        e.nvidia_model = "  ".into();
+        e.llm_timeout_secs = 45;
+        e.max_agent_steps = 12;
+        e.migrate_legacy();
+        assert_eq!(e.nvidia_model, NVIDIA_DEFAULT_MODEL);
+        // Valores que no son los antiguos por defecto no se tocan.
+        assert_eq!(e.llm_timeout_secs, 45);
+        assert_eq!(e.max_agent_steps, 12);
+    }
+
+    #[test]
+    fn migration_respects_model_after_version_2() {
+        // Desde la versión 2, cualquier modelo elegido se respeta, incluido Nemotron.
+        let mut c = Config::default();
+        c.nvidia_model = "nvidia/nemotron-3.5-lightning-30b-a3b".into();
+        c.llm_timeout_secs = 90;
+        c.max_agent_steps = 16;
+        assert!(!c.migrate_legacy());
+        c.normalize_fields();
+        assert_eq!(c.nvidia_model, "nvidia/nemotron-3.5-lightning-30b-a3b");
+        assert_eq!(c.llm_timeout_secs, 90);
+        assert_eq!(c.max_agent_steps, 16);
+    }
+
+    #[test]
+    fn load_migrates_file_and_keeps_file_key() {
+        let paths = temp_paths("migrate");
+        let legacy = r#"{
+            "nvidia_api_key": "nvapi-file",
+            "nvidia_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "llm_timeout_secs": 90,
+            "max_agent_steps": 8
+        }"#;
+        fs::write(&paths.config_file, legacy).unwrap();
+        let cfg = Config::load(&paths);
+        assert_eq!(cfg.nvidia_model, NVIDIA_DEFAULT_MODEL);
+        assert_eq!(cfg.llm_timeout_secs, 120);
+        assert_eq!(cfg.max_agent_steps, 25);
+        assert_eq!(cfg.config_version, CONFIG_VERSION);
+
+        // El fichero queda migrado y conserva la clave que estaba escrita en él.
+        let disk: Config =
+            serde_json::from_str(&fs::read_to_string(&paths.config_file).unwrap()).unwrap();
+        assert_eq!(disk.config_version, CONFIG_VERSION);
+        assert_eq!(disk.nvidia_api_key, "nvapi-file");
+        assert_eq!(disk.nvidia_model, NVIDIA_DEFAULT_MODEL);
+        let _ = fs::remove_dir_all(&paths.base);
+    }
+
+    #[test]
+    fn invalid_json_is_archived_and_defaults_written() {
+        let paths = temp_paths("invalid");
+        fs::write(&paths.config_file, "{ esto no es json").unwrap();
+        let cfg = Config::load(&paths);
+        assert_eq!(cfg.config_version, CONFIG_VERSION);
+        assert_eq!(cfg.cloud_provider, "nvidia");
+
+        // El original queda apartado con marca de tiempo.
+        let archived: Vec<_> = fs::read_dir(&paths.base)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("config.invalid-") && n.ends_with(".json"))
+            .collect();
+        assert_eq!(archived.len(), 1, "archivos: {archived:?}");
+        let original = fs::read_to_string(paths.base.join(&archived[0])).unwrap();
+        assert_eq!(original, "{ esto no es json");
+
+        // Y config.json ya tiene los valores por defecto válidos.
+        let disk: Config =
+            serde_json::from_str(&fs::read_to_string(&paths.config_file).unwrap()).unwrap();
+        assert_eq!(disk.nvidia_model, NVIDIA_DEFAULT_MODEL);
+        let _ = fs::remove_dir_all(&paths.base);
+    }
+
+    #[test]
+    fn save_does_not_persist_env_only_keys() {
+        let paths = temp_paths("envkeys");
+        let mut cfg = Config::default();
+        cfg.github_token = "gh-from-env".into();
+        cfg.env_keys.push(("github_token", "gh-from-env".into()));
+        cfg.nvidia_api_key = "nvapi-from-env".into();
+        cfg.env_keys.push(("nvidia_api_key", "nvapi-from-env".into()));
+        cfg.save(&paths.config_file).unwrap();
+
+        let disk: Config =
+            serde_json::from_str(&fs::read_to_string(&paths.config_file).unwrap()).unwrap();
+        assert!(disk.github_token.is_empty());
+        assert!(disk.nvidia_api_key.is_empty());
+        // La copia en memoria conserva la clave para usarla.
+        assert_eq!(cfg.github_token, "gh-from-env");
+        let _ = fs::remove_dir_all(&paths.base);
+    }
+
+    #[test]
+    fn save_persists_keys_the_user_changed() {
+        let paths = temp_paths("editedkey");
+        let mut cfg = Config::default();
+        cfg.nvidia_api_key = "nvapi-env".into();
+        cfg.env_keys.push(("nvidia_api_key", "nvapi-env".into()));
+        // El usuario escribe una clave propia en ajustes: sí se guarda.
+        cfg.nvidia_api_key = "nvapi-propia".into();
+        cfg.save(&paths.config_file).unwrap();
+        let disk: Config =
+            serde_json::from_str(&fs::read_to_string(&paths.config_file).unwrap()).unwrap();
+        assert_eq!(disk.nvidia_api_key, "nvapi-propia");
+        let _ = fs::remove_dir_all(&paths.base);
+    }
+
+    #[test]
+    fn save_is_atomic_and_leaves_no_tmp_file() {
+        let paths = temp_paths("atomic");
+        let cfg = Config::default();
+        cfg.save(&paths.config_file).unwrap();
+        cfg.save(&paths.config_file).unwrap();
+        assert!(paths.config_file.exists());
+        assert!(!paths.base.join("config.json.tmp").exists());
+        let _ = fs::remove_dir_all(&paths.base);
+    }
+
+    #[test]
+    fn new_fields_are_normalized() {
+        let mut c = Config::default();
+        c.llm_max_tokens = 10;
+        c.stop_hotkey = "  ".into();
+        c.nvidia_thinking = " ".into();
+        c.extra_protected_paths = vec!["  C:\\Datos  ".into(), "".into(), "D:\\Fotos".into()];
+        c.normalize_fields();
+        assert_eq!(c.llm_max_tokens, 256);
+        assert_eq!(c.stop_hotkey, "ctrl+shift+k");
+        assert_eq!(c.nvidia_thinking, "off");
+        assert_eq!(c.extra_protected_paths, vec!["C:\\Datos", "D:\\Fotos"]);
+        c.llm_max_tokens = 100_000;
+        c.normalize_fields();
+        assert_eq!(c.llm_max_tokens, 32_768);
     }
 
     #[test]
     fn cloud_creds_prefers_configured_provider() {
         let mut c = Config::default();
+        c.cloud_provider = "github".into();
         assert!(c.cloud_creds().is_none());
         c.github_token = "gh".into();
         c.gemini_api_key = "gm".into();
@@ -407,6 +817,7 @@ mod tests {
     #[test]
     fn nvidia_nim_is_supported_as_cloud_provider() {
         let mut c = Config::default();
+        c.cloud_provider = "github".into();
         c.nvidia_api_key = "nvapi-test".into();
         let creds = c.cloud_creds().unwrap();
         assert_eq!(creds.provider, "nvidia");
@@ -420,14 +831,6 @@ mod tests {
         c.nvidia_model = "  ".into();
         c.normalize_fields();
         assert_eq!(c.nvidia_model, NVIDIA_DEFAULT_MODEL);
-        // Los modelos antiguos por defecto se migran al actual.
-        c.nvidia_model = "nvidia/nemotron-3.5-bolt-e4b".into();
-        c.normalize_fields();
-        assert_eq!(c.nvidia_model, NVIDIA_DEFAULT_MODEL);
-        c.nvidia_model = "qwen/qwen4-35b-a3b".into();
-        c.normalize_fields();
-        assert_eq!(c.nvidia_model, NVIDIA_DEFAULT_MODEL);
-        assert_eq!(NVIDIA_DEFAULT_MODEL, "nvidia/nemotron-3.5-lightning-30b-a3b");
         // Un modelo elegido a mano se respeta.
         c.nvidia_model = "thinkingmachines/inkling-2-mini".into();
         c.normalize_fields();
@@ -463,7 +866,14 @@ mod tests {
         assert_eq!(c.vad_threshold, 0.001);
         assert_eq!(c.hotkey, "ctrl+shift+j");
         assert_eq!(c.llm_timeout_secs, 10);
-        assert_eq!(c.max_agent_steps, 16);
+        // normalize ya no cambia los pasos (eso lo hace la migración); solo los acota.
+        assert_eq!(c.max_agent_steps, 8);
+        c.max_agent_steps = 0;
+        c.normalize_fields();
+        assert_eq!(c.max_agent_steps, 25);
+        c.max_agent_steps = 99;
+        c.normalize_fields();
+        assert_eq!(c.max_agent_steps, 50);
     }
 
     #[test]
