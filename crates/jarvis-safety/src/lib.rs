@@ -113,6 +113,10 @@ pub struct WindowCtx {
     pub url: Option<String>,
     pub focused_name: Option<String>,
     pub focused_is_password: Option<bool>,
+    /// El control enfocado es un campo de texto (`None`: no se sabe).
+    pub focused_is_text: Option<bool>,
+    /// Contenido del control enfocado (nunca de contraseñas).
+    pub focused_value: Option<String>,
 }
 
 /// Texto visible en pantalla, si se ha podido leer.
@@ -130,6 +134,8 @@ pub struct ClickTarget {
     pub x: i32,
     pub y: i32,
     pub window: Option<WindowCtx>,
+    /// Nombre del control bajo el punto, según UI Automation.
+    pub element: Option<String>,
 }
 
 /// Lo que se sabe en disco de un argumento de ruta.
@@ -227,7 +233,13 @@ fn dispatch(tool: &str, args: &Value, facts: &Facts, cfg: &PolicyCfg) -> Decisio
             _ => missing("text"),
         },
         "press_key" => with_str(args, "keys", |keys| {
-            let d = gui::classify_keys(keys, facts, cfg);
+            let mut d = gui::classify_keys(keys, facts, cfg);
+            if keys.chars().count() == 1 && facts.taint.completes_card(keys) {
+                d = d.worst(Decision::block(
+                    "tarjeta",
+                    "No escribo números de tarjeta, tampoco por partes.",
+                ));
+            }
             if gui::is_paste_combo(keys) {
                 d.worst(classify_paste(facts, cfg))
             } else {
@@ -251,6 +263,7 @@ fn dispatch(tool: &str, args: &Value, facts: &Facts, cfg: &PolicyCfg) -> Decisio
                 x: 0,
                 y: 0,
                 window: facts.window.clone(),
+                element: None,
             });
             d.worst(gui::classify_click(&with_label, cfg))
         }),
@@ -368,6 +381,10 @@ fn with_str(args: &Value, key: &str, f: impl FnOnce(&str) -> Decision) -> Decisi
 
 fn classify_path(facts: &Facts, index: usize, access: Access, cfg: &PolicyCfg) -> Decision {
     match facts.paths.get(index) {
+        // Las herramientas de archivos no tocan la red.
+        Some(f) if paths::is_unc(&f.arg, &cfg.dirs) => {
+            Decision::block("red", "No accedo a carpetas de red.")
+        }
         Some(f) => paths::classify(f, access, cfg),
         None => Decision::block("sin_datos_de_ruta", "No se ha podido comprobar la ruta."),
     }

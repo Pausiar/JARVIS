@@ -65,7 +65,7 @@
     </article>
     <article class="card">
       <h3>Seguridad por diseño</h3>
-      <p>Cada acción pasa por una política que permite, pide confirmación o bloquea. Protege el sistema operativo, compras, tarjetas, consolas y contraseñas. Registro de auditoría. <a href="#seguridad">Ver seguridad</a>.</p>
+      <p>Cada acción pasa por una política que permite, pide confirmación o bloquea. Intenta proteger el sistema operativo, compras, tarjetas, consolas y contraseñas; no es una garantía. Registro de auditoría. <a href="#seguridad">Ver seguridad</a>.</p>
     </article>
     <article class="card">
       <h3>HUD egui</h3>
@@ -186,22 +186,24 @@
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>Siempre bloqueado</th><th>Pide confirmación</th></tr>
+          <tr><th>Se bloquea cuando se reconoce</th><th>Pide confirmación</th></tr>
         </thead>
         <tbody>
           <tr>
             <td>
               Escribir, mover o borrar en el sistema operativo y en los programas (<code>C:\Windows</code>, <code>Program Files</code>…).<br>
-              Consolas: cmd, PowerShell y terminales.<br>
+              Consolas e intérpretes: cmd, PowerShell, terminales, Python, Node.<br>
+              Escribir en el menú Inicio y herramientas de desarrollo del navegador.<br>
               Compras, formularios de pago, números de tarjeta e IBAN (también pegados).<br>
               Campos de contraseña y ventanas de administrador.<br>
-              Carpetas de red para escritura y apagado del equipo.
+              Carpetas de red en las herramientas de archivos y apagado del equipo.
             </td>
             <td>
               Borrar o mover archivos (van siempre a la <strong>Papelera</strong>).<br>
               Sobrescribir archivos (se guarda antes una copia).<br>
               Ejecutar programas y documentos con macros.<br>
               PowerShell (solo una lista blanca de cmdlets).<br>
+              Teclear en el explorador, el escritorio o cuadros de diálogo; ejecutar código en un editor.<br>
               Acciones con texto de páginas web o documentos externos.
             </td>
           </tr>
@@ -213,7 +215,7 @@
       <li><strong>Auditoría:</strong> cada decisión queda en <code>data/logs/audit-AAAA-MM.jsonl</code>.</li>
       <li><strong>Voz:</strong> «confirmo» aprueba solo acciones de riesgo bajo; las de riesgo alto requieren el botón.</li>
     </ul>
-    <p><strong>Lo que no se puede garantizar:</strong> la detección de compras es heurística y no lee la URL de la barra del navegador; el OCR solo mira el monitor principal; el modelo puede dejarse influir por contenido de una web. Por eso, <strong>no guardes tarjetas en el navegador</strong> mientras uses JARVIS y <strong>no lo ejecutes como administrador</strong>.</p>
+    <p><strong>Lo que no se puede garantizar:</strong> todas estas protecciones son de «mejor esfuerzo»; la detección de compras es heurística y no lee la URL de la barra del navegador; el OCR solo mira el monitor de la ventana que recibe la acción; el modelo puede dejarse influir por contenido de una web. Por eso, <strong>no guardes tarjetas en el navegador</strong> mientras uses JARVIS y <strong>no lo ejecutes como administrador</strong>.</p>
     <p>Detalle completo: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/SEGURIDAD.md">SEGURIDAD.md</a>. Novedades de la versión y lista de prueba manual: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/NOTAS-1.2.0.md">NOTAS-1.2.0.md</a>. <strong>Esta versión todavía no se ha probado en un PC real con Windows.</strong></p>
   </section>
 

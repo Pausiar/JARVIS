@@ -247,8 +247,9 @@ voz/texto → backend → fastpath (instantáneo) ─┐
 
 JARVIS puede controlar tu PC, así que tiene protecciones, pero no son infalibles. Resumen:
 
-- **Siempre bloqueado:** el sistema operativo y los programas, las consolas (cmd, PowerShell), compras y formularios de pago, tarjetas e IBAN, campos de contraseña y el borrado permanente.
-- **Pide confirmación:** borrar o mover archivos, sobrescribir, ejecutar programas y PowerShell.
+- **Se bloquea cuando se reconoce:** el sistema operativo y los programas, las consolas e intérpretes (cmd, PowerShell, Python, Node), escribir en el menú Inicio, las herramientas de desarrollo del navegador, compras y formularios de pago, tarjetas e IBAN, campos de contraseña, rutas de red en las herramientas de archivos y el borrado permanente.
+- **Pide confirmación:** borrar o mover archivos, sobrescribir, ejecutar programas o código y PowerShell, teclear en el explorador, el escritorio o cuadros de diálogo.
+- **No es una garantía:** son reglas de «mejor esfuerzo» sobre lo que Windows y el OCR dejan ver.
 - **Borrado:** siempre a la Papelera de reciclaje.
 - **Recomendaciones:** no ejecutes JARVIS como administrador y no guardes tarjetas de crédito en el navegador mientras lo uses.
 
@@ -280,7 +281,7 @@ Detalle, límites y qué no se puede garantizar: [docs/SEGURIDAD.md](docs/SEGURI
 - Whisper y Supertonic 3 corren en CPU (no se usa la GPU); `turbo` es el más preciso (~8 s por orden) y `small` el más equilibrado (~3 s); `base` es más ligero pero menos preciso. La voz neuronal sintetiza unas 4 veces más rápido que en tiempo real.
 - `fetch_url` devuelve texto plano de la página; no ejecuta JavaScript.
 - No incluye calendario, plugins dinámicos ni notificaciones proactivas del proyecto original.
-- La detección de compras y pagos es heurística y no lee la URL de la barra del navegador. OCR solo mira el monitor principal. Lista completa en [SEGURIDAD.md](docs/SEGURIDAD.md), sección 5.
+- La detección de compras y pagos es heurística y no lee la URL de la barra del navegador. OCR mira el monitor donde está la ventana que recibe la acción. Lista completa en [SEGURIDAD.md](docs/SEGURIDAD.md), sección 5.
 - La versión 1.2.0 todavía no se ha probado en un PC real con Windows; la lista de prueba manual está en [NOTAS-1.2.0.md](docs/NOTAS-1.2.0.md).
 
 ---

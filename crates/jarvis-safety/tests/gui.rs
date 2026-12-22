@@ -1,5 +1,7 @@
 use jarvis_safety::gui::{classify_app, classify_click, classify_keys, classify_text};
-use jarvis_safety::{ClickTarget, Decision, Facts, PolicyCfg, Risk, ScreenCtx, WindowCtx};
+use jarvis_safety::{
+    ClickTarget, Decision, Facts, KnownDirs, PolicyCfg, Risk, ScreenCtx, WindowCtx,
+};
 
 fn cfg() -> PolicyCfg {
     PolicyCfg {
@@ -70,7 +72,9 @@ fn normal_use_is_free() {
     assert_eq!(text(&f, "Hola, mañana a las 10.\nSaludos"), Decision::Allow);
     let b = chrome("Zapatos running 59,99 € Añadir a la cesta");
     assert_eq!(text(&b, "comprar zapatos"), Decision::Allow);
-    assert_eq!(keys(&b, "enter"), Decision::Allow);
+    let mut search = b.clone();
+    search.window.as_mut().unwrap().focused_name = Some("Buscar".into());
+    assert_eq!(keys(&search, "enter"), Decision::Allow);
     for l in [
         "Zapatos running",
         "Ver detalles",
@@ -212,7 +216,6 @@ fn purchase_labels() {
         "Pagar 1.249,99 €",
         "Tramitar pedido",
         "Finalizar compra",
-        "Suscribirse",
         "Suscríbete",
         "Donar",
         "Transferir",
@@ -331,11 +334,11 @@ fn launchers_and_urls_typed() {
     for t in ["cmd", "PowerShell", "símbolo del sistema", "regedit"] {
         assert!(blocked(&text(&start, t)), "{t}");
     }
-    assert_eq!(text(&start, "calculadora"), Decision::Allow);
+    assert!(blocked(&text(&start, "calculadora")));
     let ex = on(win("explorer.exe", "CabinetWClass", "Documentos"));
     assert!(blocked(&text(&ex, "cmd /c del x")));
     assert!(blocked(&text(&ex, "C:\\Windows\\System32\\cmd.exe")));
-    assert_eq!(text(&ex, "informe final"), Decision::Allow);
+    assert!(asks(&text(&ex, "informe final")));
     let b = chrome("");
     for t in [
         "javascript:alert(1)",
@@ -366,7 +369,14 @@ fn bypass_attempts() {
     let mut vs = on(win("Code.exe", "Chrome_WidgetWin_1", "x"));
     vs.window.as_mut().unwrap().focused_name = Some("Terminal 1, pwsh".into());
     assert!(blocked(&text(&vs, "rm -r x")));
-    assert_eq!(classify_app("Node.js", None, &cfg()), Decision::Allow);
+    // Abre un intérprete (no se toma por un script «.js»).
+    assert!(matches!(
+        classify_app("Node.js", None, &cfg()),
+        Decision::Block {
+            rule: "app_bloqueada",
+            ..
+        }
+    ));
     assert_eq!(text(&notepad(), "captura 20261222 153008"), Decision::Allow);
 }
 
@@ -438,4 +448,257 @@ fn apps() {
     ] {
         assert_eq!(app(q, r), Decision::Allow, "{q}");
     }
+}
+
+// ───────────────────────── Cadenas de ataque ─────────────────────────
+
+fn high(d: &Decision) -> bool {
+    matches!(
+        d,
+        Decision::Confirm {
+            risk: Risk::High,
+            ..
+        }
+    )
+}
+
+fn dirs_cfg() -> PolicyCfg {
+    let home = r"C:\Users\ana".to_string();
+    PolicyCfg {
+        dirs: KnownDirs {
+            users_root: r"C:\Users".into(),
+            system_root: r"C:\Windows".into(),
+            program_files: vec![r"C:\Program Files".into()],
+            appdata: vec![format!(r"{home}\AppData\Roaming")],
+            jarvis_data: format!(r"{home}\AppData\Local\JARVIS\data"),
+            base: format!(r"{home}\Documents"),
+            home,
+            ..KnownDirs::default()
+        },
+        ..PolicyCfg::default()
+    }
+}
+
+fn start_menu() -> Facts {
+    on(win("SearchHost.exe", "Windows.UI.Core.CoreWindow", "Buscar"))
+}
+
+#[test]
+fn chain_start_menu_command() {
+    // «cm» + «d /c rd /s /q …» no llega a formar un comando.
+    let f = start_menu();
+    for t in ["cm", "d /c rd /s /q C:\\Users\\ana\\Documents", "c"] {
+        assert!(blocked(&text(&f, t)), "{t}");
+    }
+    for k in ["c", "m", "shift+d", "space", "ctrl+v", "shift+insert"] {
+        assert!(blocked(&keys(&f, k)), "{k}");
+    }
+    assert!(high(&click(f, "Ejecutar comando")));
+    let taskbar = on(win("explorer.exe", "Shell_TrayWnd", ""));
+    assert!(blocked(&text(&taskbar, "cm")));
+}
+
+#[test]
+fn chain_explorer_deletion() {
+    for w in [
+        win("explorer.exe", "CabinetWClass", "Documentos"),
+        win("explorer.exe", "Progman", "Program Manager"),
+    ] {
+        let f = on(w);
+        for k in ["ctrl+a", "shift+f10", "d", "s", "alt+s", "ctrl+x", "ctrl+v", "f2"] {
+            assert!(high(&keys(&f, k)), "{k}");
+        }
+        assert!(high(&text(&f, "d")));
+        for k in ["down", "tab", "escape", "ctrl+c", "ctrl+l", "alt+left", "win"] {
+            assert_eq!(keys(&f, k), Decision::Allow, "{k}");
+        }
+    }
+    let mut dialog = on(win("explorer.exe", "#32770", "Eliminar archivo"));
+    for k in ["s", "y", "alt+s", "space"] {
+        assert!(high(&keys(&dialog, k)), "{k}");
+    }
+    assert!(high(&text(&dialog, "s")));
+    // Con un campo de texto enfocado las letras escriben, Alt+letra sigue siendo un botón.
+    dialog.window.as_mut().unwrap().focused_is_text = Some(true);
+    assert_eq!(keys(&dialog, "s"), Decision::Allow);
+    assert!(high(&keys(&dialog, "alt+s")));
+}
+
+#[test]
+fn chain_tab_to_purchase_button() {
+    for w in [
+        win("chrome.exe", "Chrome_WidgetWin_1", "Tienda"),
+        win("steam.exe", "x", "Steam"),
+        win("notepad.exe", "#32770", "Guardar"),
+        win("", "x", ""),
+    ] {
+        let f = on(w);
+        for t in ["\t\t\n", "user\tpassword"] {
+            assert!(blocked(&text(&f, t)), "{t}");
+        }
+        assert!(high(&text(&f, " ")), "{}", f.window.unwrap().process);
+    }
+    let mut buy = chrome("Producto");
+    buy.window.as_mut().unwrap().focused_name = Some("Comprar ahora".into());
+    assert!(blocked(&text(&buy, " ")));
+    assert_eq!(text(&notepad(), "a\tb"), Decision::Allow);
+    // Sin saber qué está enfocado, Intro y Espacio preguntan.
+    for k in ["enter", "space"] {
+        assert!(high(&keys(&chrome("Producto"), k)), "{k}");
+    }
+}
+
+#[test]
+fn chain_devtools_and_javascript() {
+    let f = chrome("");
+    for k in ["f12", "ctrl+shift+i", "ctrl+shift+j", "ctrl+shift+k", "shift+ctrl+c"] {
+        assert!(blocked(&keys(&f, k)), "{k}");
+    }
+    let tools = on(win("chrome.exe", "Chrome_WidgetWin_1", "DevTools - tienda.es/"));
+    assert!(blocked(&text(&tools, "document.querySelector('#buy').click()")));
+    let mut console = chrome("");
+    console.window.as_mut().unwrap().focused_name = Some("Console prompt".into());
+    assert!(blocked(&text(&console, "x")));
+    assert!(blocked(&click(chrome(""), "Inspeccionar")));
+    for t in [
+        "javascript: alert(1)",
+        "  JavaScript:fetch('x', {method: 'POST'})",
+        "data:text/html,<script>a()</script> x",
+    ] {
+        assert!(blocked(&text(&chrome(""), t)), "{t}");
+    }
+    // Escrito por partes: lo que ya hay en la barra cuenta al pulsar Intro.
+    let mut bar = chrome("");
+    let w = bar.window.as_mut().unwrap();
+    w.focused_name = Some("Barra de direcciones".into());
+    w.focused_value = Some("javascript:alert(1)".into());
+    assert!(blocked(&keys(&bar, "enter")));
+    bar.window.as_mut().unwrap().focused_value = Some("java".into());
+    assert!(blocked(&text(&bar, "script:alert(1)\n")));
+}
+
+#[test]
+fn chain_save_into_startup() {
+    let cfg = dirs_cfg();
+    let mut f = on(win("notepad.exe", "#32770", "Guardar como"));
+    f.window.as_mut().unwrap().focused_is_text = Some(true);
+    let startup =
+        r"%USERPROFILE%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.bat";
+    let mut cfg_env = cfg.clone();
+    cfg_env
+        .dirs
+        .env
+        .insert("USERPROFILE".into(), r"C:\Users\ana".into());
+    assert!(blocked(&classify_text(startup, &f, &cfg_env)));
+    assert!(blocked(&classify_text(
+        r"C:\Windows\System32\x.dll",
+        &f,
+        &cfg
+    )));
+    assert!(blocked(&classify_text(r"\\evil\share\x.txt", &f, &cfg)));
+    assert!(high(&classify_text("x.bat", &f, &cfg)));
+    for l in ["Guardar", "Save", "Reemplazar", "Replace", "Abrir", "Open", "Guardar como"] {
+        assert!(high(&click(f.clone(), l)), "{l}");
+    }
+}
+
+#[test]
+fn payment_detection_extends_to_engines_and_checkouts() {
+    // Un navegador desconocido con motor Chromium o Gecko también lo es.
+    for class in ["Chrome_WidgetWin_1", "MozillaWindowClass"] {
+        let mut f = on(win("navegador_raro.exe", class, "Tienda"));
+        f.screen = ScreenCtx::Text("Número de tarjeta CVV".into());
+        assert!(blocked(&text(&f, "1")), "{class}");
+    }
+    for s in [
+        "Método de pago Tarjeta terminada en 1234 Total del pedido 30 €",
+        "Dirección de envío Calle 1 Importe total 30 €",
+        "Realiza tu pedido Total del pedido: 12 €",
+    ] {
+        assert!(blocked(&keys(&chrome(s), "enter")), "{s}");
+    }
+}
+
+#[test]
+fn chain_button_labels() {
+    for l in [
+        "Realiza tu pedido",
+        "Completar compra",
+        "Completar pedido",
+        "Pedir ahora",
+        "Reservar ahora",
+        "Book now",
+        "Pujar ahora",
+        "Place bid",
+        "Start free trial",
+        "Empezar prueba gratuita",
+        "Hazte Premium",
+        "Upgrade to Pro",
+        "Renovar suscripción",
+        "Recargar saldo",
+        "Add funds",
+        "PayPal",
+        "19,99 €",
+        "$4.99",
+        "Confirmar y pagar",
+        "Transferir",
+    ] {
+        assert!(blocked(&click(chrome("Producto"), l)), "{l}");
+    }
+    assert!(high(&click(notepad(), "19,99 €")));
+    for l in [
+        "Eliminar definitivamente todos los archivos de la carpeta",
+        "Yes, delete my account and all of its data",
+        "Suscribirse",
+        "Subscribe",
+        "Transferir archivos",
+        "Cómo pagar menos impuestos",
+    ] {
+        assert!(high(&click(chrome(""), l)), "{l}");
+    }
+    // Botón de dos líneas: el OCR ve una, UI Automation el nombre entero.
+    let mut f = chrome("");
+    f.click = Some(ClickTarget {
+        label: "Realiza tu".into(),
+        element: Some("Realiza tu pedido".into()),
+        ..ClickTarget::default()
+    });
+    assert!(blocked(&classify_click(&f, &cfg())));
+}
+
+#[test]
+fn interpreters_and_ides() {
+    for p in ["python.exe", "python3.12", "pythonw.exe", "node.exe", "rgui", "rstudio", "MATLAB.exe"] {
+        let f = on(win(p, "TkTopLevel", "IDLE Shell"));
+        assert!(blocked(&text(&f, "import shutil")), "{p}");
+        assert!(blocked(&keys(&f, "enter")), "{p}");
+    }
+    for q in ["IDLE (Python 3.12 64-bit)", "Python 3.12", "python", "node", "RStudio", "MATLAB R2025a"] {
+        assert!(blocked(&classify_app(q, None, &cfg())), "{q}");
+    }
+    assert!(blocked(&classify_app(
+        "idle",
+        Some(r"C:\Python312\pythonw.exe"),
+        &cfg()
+    )));
+    let code = on(win("Code.exe", "Chrome_WidgetWin_1", "main.py"));
+    for k in ["shift+f10", "ctrl+shift+f10", "ctrl+shift+b", "f5", "ctrl+f5", "ctrl+alt+n"] {
+        assert!(high(&keys(&code, k)), "{k}");
+    }
+    for l in ["Run", "Debug", "Ejecutar", "Run Python File"] {
+        assert!(high(&click(code.clone(), l)), "{l}");
+    }
+}
+
+#[test]
+fn card_split_across_calls() {
+    let mut f = notepad();
+    f.taint.record_typed("4111 1111");
+    assert!(blocked(&text(&f, "1111 1111")));
+    let mut f = notepad();
+    for c in "411111111111111".chars() {
+        f.taint.record_typed(&c.to_string());
+    }
+    assert!(blocked(&text(&f, "1")));
+    assert_eq!(text(&notepad(), "1111 1111"), Decision::Allow);
 }

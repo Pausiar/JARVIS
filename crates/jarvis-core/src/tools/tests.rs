@@ -15,6 +15,8 @@ pub(crate) struct State {
     pub files: Mutex<Vec<String>>,
     /// Veces que un manejador ha llegado a ejecutarse.
     pub runs: AtomicUsize,
+    /// Rutas consultadas en disco.
+    pub probed: Mutex<Vec<String>>,
 }
 
 pub(crate) struct FakeEnv(pub Arc<State>);
@@ -32,7 +34,7 @@ impl Env for FakeEnv {
     fn is_elevated(&self, _window: Option<&WindowCtx>) -> bool {
         false
     }
-    fn screen_text(&self) -> ScreenCtx {
+    fn screen_text(&self, _hwnd: Option<isize>) -> ScreenCtx {
         ScreenCtx::Text("hola".into())
     }
     fn locate_text(&self, query: &str) -> Result<ClickTarget, String> {
@@ -41,6 +43,7 @@ impl Env for FakeEnv {
             x: 10,
             y: 10,
             window: self.foreground(),
+            element: None,
         })
     }
     fn resolve_app(&self, name: &str) -> Result<AppTarget, String> {
@@ -54,6 +57,7 @@ impl Env for FakeEnv {
         Some(self.0.clipboard.lock().unwrap().clone())
     }
     fn path_facts(&self, arg: &str) -> PathFacts {
+        self.0.probed.lock().unwrap().push(arg.into());
         let exists = self.0.files.lock().unwrap().iter().any(|f| f == arg);
         PathFacts {
             arg: arg.into(),
@@ -306,4 +310,37 @@ fn clipboard_change_blocks_paste() {
     assert!(r.run(permit, &ctl).is_err());
     assert!(blocked(&check(&r, "press_key", json!({"keys": "ctrl+v"}))));
     assert_eq!(state.runs.load(Ordering::SeqCst), 0);
+}
+
+/// Una ruta de red no se consulta (NTLM) y las herramientas de archivos la rechazan.
+#[test]
+fn unc_paths_never_touch_the_network() {
+    use crate::tools::{files, platform};
+    let dirs = policy().dirs;
+    for p in [
+        r"\\evil\share\x.txt",
+        "//evil/share/x.txt",
+        r"\\?\UNC\evil\share\x",
+    ] {
+        let facts = platform::path_facts(p, &dirs);
+        assert!(!facts.exists && facts.real.is_none() && !facts.is_dir, "{p}");
+        assert!(files::file_read(&dirs, p, 0).unwrap_err().contains("red"), "{p}");
+        assert!(files::file_list(&dirs, p).unwrap_err().contains("red"), "{p}");
+        assert!(files::move_destination(&dirs, "a.txt", p).is_err(), "{p}");
+        let (_, r) = setup();
+        assert!(blocked(&check(&r, "file_read", json!({"path": p}))), "{p}");
+    }
+}
+
+/// El nombre de lo enfocado aparece al pedir permiso para un Intro.
+#[test]
+fn enter_prompt_names_the_focused_control() {
+    let (state, r) = setup();
+    let mut w = window("explorer.exe", "Documentos", 5);
+    w.focused_name = Some("informe.docx".into());
+    w.focused_value = Some("valor".into());
+    *state.window.lock().unwrap() = w;
+    let c = check(&r, "press_key", json!({"keys": "enter"}));
+    assert!(c.detail.contains("Control enfocado: informe.docx"), "{}", c.detail);
+    assert!(c.detail.contains("Valor del control: valor"));
 }

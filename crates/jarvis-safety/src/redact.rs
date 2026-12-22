@@ -72,6 +72,7 @@ pub(crate) fn fold_char(c: char) -> Option<char> {
         'ñ' => 'n',
         'ç' | 'с' => 'c',
         'р' => 'p',
+        'ſ' => 's',
         'х' => 'x',
         'у' => 'y',
         '\u{a0}' | '\u{202f}' => ' ',

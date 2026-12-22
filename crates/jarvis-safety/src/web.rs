@@ -136,6 +136,8 @@ fn normalize_host(raw: &str) -> Result<String, Decision> {
     for c in decoded.chars() {
         match c {
             '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => host.push('.'),
+            // Los navegadores la tratan como «s» («paypal.ſ…»).
+            'ſ' => host.push('s'),
             '\u{ff01}'..='\u{ff5e}' => {
                 host.extend(char::from_u32(u32::from(c) - 0xfee0).map(|c| c.to_ascii_lowercase()))
             }

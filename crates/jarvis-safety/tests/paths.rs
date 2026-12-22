@@ -439,3 +439,19 @@ fn fuzz_normalize() {
         }
     }
 }
+
+#[test]
+fn files_other_programs_obey_need_approval() {
+    table(
+        Access::Create,
+        V::H,
+        &[
+            r"C:\Users\me\.gitconfig",
+            r"C:\Users\me\.config\x\settings.json",
+            r"C:\Users\me\proyecto\.vscode\tasks.json",
+            r"D:\x\.vscode\settings.json",
+            r"C:\Users\me\Documents\x.ahk",
+            r"C:\Users\me\Documents\x.au3",
+        ],
+    );
+}

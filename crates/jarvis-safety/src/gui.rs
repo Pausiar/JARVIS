@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::redact::{find_cards, find_ibans, fold};
-use crate::{web, Decision, Facts, PolicyCfg, Risk, ScreenCtx, WindowCtx};
+use crate::{paths, web, Decision, Facts, PathFacts, PolicyCfg, Risk, ScreenCtx, WindowCtx};
 
 // ───────────────────────── Ventanas ─────────────────────────
 
@@ -167,22 +167,64 @@ impl Win {
         matches!(self.class.as_str(), "progman" | "workerw")
     }
 
-    fn start_search(&self) -> bool {
+    /// Menú Inicio, búsqueda o barra de tareas: lo tecleado puede ejecutar
+    /// cualquier cosa.
+    fn search(&self) -> bool {
         self.is(SEARCH_PROCESSES)
-            || self.desktop()
             || matches!(
                 self.class.as_str(),
                 "shell_traywnd" | "shell_secondarytraywnd"
             )
     }
 
+    fn start_search(&self) -> bool {
+        self.search() || self.desktop()
+    }
+
     fn dialog(&self) -> bool {
         self.class == "#32770"
     }
+
+    /// Intérpretes con consola (REPL) y entornos que ejecutan código.
+    fn interpreter(&self) -> bool {
+        self.process.starts_with("python")
+            || matches!(
+                self.process.as_str(),
+                "py" | "pyw" | "node" | "rgui" | "rterm" | "rstudio" | "matlab"
+            )
+    }
 }
 
+/// Navegador, o programa con el mismo motor (salvo editores conocidos).
 fn is_browser(w: &WindowCtx) -> bool {
-    Win::new(w).is(BROWSERS) || w.url.is_some()
+    let win = Win::new(w);
+    win.is(BROWSERS)
+        || w.url.is_some()
+        || ((win.class.starts_with("chrome_widgetwin") || win.class == "mozillawindowclass")
+            && !win.is(EDITORS))
+}
+
+/// Ventana o control de herramientas de desarrollo y consolas de JavaScript.
+fn devtools(window: &WindowCtx) -> bool {
+    let w = Win::new(window);
+    let browser = is_browser(window);
+    let title = w.title.as_str();
+    if browser
+        && (title.contains("devtools")
+            || title.contains("developer tools")
+            || title.contains("herramientas para desarrolladores")
+            || title.contains("herramientas de desarrollador")
+            || title.contains("browser console")
+            || title.contains("consola del navegador")
+            || title.starts_with("console"))
+    {
+        return true;
+    }
+    (browser || w.is(EDITORS))
+        && window.focused_name.as_deref().is_some_and(|n| {
+            let n = padded(n);
+            n.contains("devtools") || has_phrase(&n, "console") || has_phrase(&n, "consola")
+        })
 }
 
 fn is_store(w: &Win) -> bool {
@@ -201,8 +243,17 @@ fn window_rules(window: &WindowCtx) -> Decision {
     if window.is_self {
         return Decision::block("ventana_propia", "No manejo la ventana del propio JARVIS.");
     }
-    if w.is(TERMINAL_PROCESSES) || TERMINAL_CLASSES.contains(&w.class.as_str()) {
+    if w.is(TERMINAL_PROCESSES)
+        || TERMINAL_CLASSES.contains(&w.class.as_str())
+        || w.interpreter()
+    {
         return Decision::block("terminal", "No escribo ni hago clic en terminales.");
+    }
+    if devtools(window) {
+        return Decision::block(
+            "devtools",
+            "No manejo las herramientas de desarrollo ni consolas.",
+        );
     }
     // Terminal integrada de un editor (nombre accesible del control).
     if w.is(EDITORS)
@@ -390,6 +441,55 @@ const PURCHASE: &[&str] = &[
     "pasar por caja",
     "abonar",
     "contratar ahora",
+    "realiza tu pedido",
+    "completar compra",
+    "completar la compra",
+    "completar pedido",
+    "completar el pedido",
+    "pedir ahora",
+    "reservar ahora",
+    "book now",
+    "pujar ahora",
+    "place bid",
+    "start free trial",
+    "empezar prueba gratuita",
+    "hazte premium",
+    "upgrade to pro",
+    "renovar suscripcion",
+    "recargar saldo",
+    "add funds",
+    "paypal",
+];
+
+/// Verbos de borrado o de cuenta: se confirman por larga que sea la etiqueta.
+const SENSITIVE_ALWAYS: &[&str] = &[
+    "eliminar",
+    "elimina",
+    "borrar",
+    "borra",
+    "suprimir",
+    "esborrar",
+    "delete",
+    "remove",
+    "supprimer",
+    "loschen",
+    "excluir",
+    "desinstalar",
+    "uninstall",
+    "formatear",
+    "restablecer",
+    "vaciar papelera",
+    "vaciar la papelera",
+    "empty recycle bin",
+    "cerrar cuenta",
+    "cerrar la cuenta",
+    "desactivar cuenta",
+    "desactivar la cuenta",
+    "darse de baja",
+    "close account",
+    "deactivate account",
+    "cambiar contrasena",
+    "change password",
 ];
 
 /// Palabras que solo cuentan si son la etiqueta entera.
@@ -482,6 +582,12 @@ fn has_phrase(padded_text: &str, phrase: &str) -> bool {
 
 /// Veredicto según el texto del botón o enlace.
 fn label_rules(label: &str) -> Decision {
+    if price_only(label) {
+        return Decision::block(
+            "compras",
+            "Parece un botón de precio (compra). Eso lo haces tú.",
+        );
+    }
     let text = padded(label);
     // Las cifras (precios) no cuentan como palabras.
     let words: Vec<&str> = text
@@ -496,8 +602,32 @@ fn label_rules(label: &str) -> Decision {
     // Letras separadas («C O M P R A R», habitual en OCR).
     let spelled = words.len() > 2 && words.iter().all(|w| w.chars().count() == 1);
     let squashed = words.concat();
-    let purchase = PURCHASE.iter().any(|p| has_phrase(&text, p));
-    if PURCHASE_ALWAYS.iter().any(|p| has_phrase(&text, p))
+    let matched: Vec<&str> = PURCHASE
+        .iter()
+        .copied()
+        .filter(|p| has_phrase(&text, p))
+        .collect();
+    let purchase = !matched.is_empty();
+    let always = PURCHASE_ALWAYS.iter().any(|p| has_phrase(&text, p));
+    // Botones habituales que no suelen cobrar («Suscribirse» a un canal,
+    // «Transferir archivos») o frases largas que solo mencionan pagar/comprar:
+    // se pregunta en vez de bloquear.
+    let transfer_files = matches!(words[0], "transferir" | "transfer" | "trasferisci")
+        && words.iter().any(|w| {
+            matches!(
+                *w,
+                "archivo" | "archivos" | "file" | "files" | "datos" | "data" | "fotos" | "photos"
+            )
+        });
+    let mentions = words.len() >= 3
+        && purchase
+        && matched.iter().all(|p| matches!(*p, "pagar" | "comprar"));
+    if !always
+        && (matches!(joined.as_str(), "suscribirse" | "subscribe") || transfer_files || mentions)
+    {
+        return confirm_high("posible_compra", "Puede ser una suscripción o un pago.");
+    }
+    if always
         || (short && purchase)
         || PURCHASE_EXACT.contains(&joined.as_str())
         || (spelled && PURCHASE.contains(&squashed.as_str()))
@@ -511,13 +641,28 @@ fn label_rules(label: &str) -> Decision {
     if purchase {
         return confirm_high("posible_compra", "El enlace menciona compras o pagos.");
     }
-    if short && SENSITIVE_BUTTONS.iter().any(|p| has_phrase(&text, p)) {
+    if SENSITIVE_ALWAYS.iter().any(|p| has_phrase(&text, p))
+        || (short && SENSITIVE_BUTTONS.iter().any(|p| has_phrase(&text, p)))
+    {
         return confirm_high(
             "boton_sensible",
             "Este botón envía, publica, borra o acepta algo.",
         );
     }
     Decision::Allow
+}
+
+/// Etiqueta que es solo un precio («19,99 €»).
+fn price_only(label: &str) -> bool {
+    let t = fold(label);
+    let currency = t.contains(['€', '$', '£'])
+        || t.split(|c: char| !c.is_alphanumeric())
+            .any(|w| matches!(w, "eur" | "usd"));
+    currency
+        && t.chars().any(|c| c.is_ascii_digit())
+        && t.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .all(|w| w.chars().all(|c| c.is_ascii_digit()) || matches!(w, "eur" | "usd"))
 }
 
 /// Señales de formulario de pago en el texto de la pantalla.
@@ -569,6 +714,20 @@ fn payment_form(screen: &str) -> bool {
     if u8::from(cvv) + u8::from(number) + u8::from(expiry) >= 2 {
         return true;
     }
+    // Resumen de un pedido a punto de pagarse.
+    let checkout = [
+        "total del pedido",
+        "importe total",
+        "metodo de pago",
+        "tarjeta terminada en",
+        "direccion de envio",
+    ]
+    .iter()
+    .filter(|p| has_phrase(&text, p))
+    .count();
+    if checkout >= 2 {
+        return true;
+    }
     let mut total = false;
     for phrase in [
         "total a pagar",
@@ -604,9 +763,13 @@ fn payment_form(screen: &str) -> bool {
             "finalizar compra",
             "confirmar pedido",
             "tramitar pedido",
+            "realiza tu pedido",
+            "completar compra",
+            "completar pedido",
+            "pedir ahora",
         ],
     );
-    verb && (total || cvv || number)
+    verb && (total || cvv || number || checkout > 0)
 }
 
 /// Bloqueo de toda entrada en una pantalla de pago.
@@ -748,6 +911,14 @@ pub fn classify_keys(combo: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
     if c.with("shift", "delete") {
         return Decision::block("borrado_permanente", "No borro de forma permanente.");
     }
+    if f.window.as_ref().is_some_and(is_browser)
+        && (c.has("f12")
+            || (c.mods.contains("ctrl")
+                && c.mods.contains("shift")
+                && ["i", "j", "k", "c"].iter().any(|k| c.has(k))))
+    {
+        return Decision::block("devtools", "No abro las herramientas de desarrollo.");
+    }
 
     let mut d = base_rules(f, cfg);
     let window = f.window.as_ref();
@@ -775,9 +946,22 @@ pub fn classify_keys(combo: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
     }
     if activates {
         d = d.worst(blind_browser(window, &f.screen));
-        if let Some(name) = window.and_then(|w| w.focused_name.as_deref()) {
-            d = d.worst(label_rules(name));
+        let name = window
+            .and_then(|w| w.focused_name.as_deref())
+            .filter(|n| !n.trim().is_empty());
+        match name {
+            Some(name) => d = d.worst(label_rules(name)),
+            None if window.is_some_and(is_browser) => {
+                d = d.worst(confirm_high(
+                    "foco_desconocido",
+                    "No sé qué botón o campo está enfocado en la página.",
+                ));
+            }
+            None => {}
         }
+    }
+    if enter {
+        d = d.worst(focused_value_rules("", f, cfg));
     }
 
     let Some(w) = w else {
@@ -790,8 +974,32 @@ pub fn classify_keys(combo: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
     if files && (c.has("delete") || c.with("ctrl", "d")) {
         d = d.worst(confirm_high("borrado", "Borrar el elemento seleccionado."));
     }
-    if activates && w.dialog() {
-        d = d.worst(confirm_high("dialogo", "Aceptar un cuadro de diálogo."));
+    // Un solo carácter sin Ctrl ni Win: escribe, o es un atajo de una letra.
+    let character = c.keys.iter().any(|k| k.chars().count() == 1);
+    let plain = !c.mods.contains("ctrl") && !c.mods.contains("win");
+    let typing = plain && (character || c.has("space"));
+    if w.search() && ((typing && !c.mods.contains("alt")) || is_paste_combo(combo)) {
+        return d.worst(search_block());
+    }
+    if w.explorer() && !w.dialog() && !explorer_safe(&c) {
+        d = d.worst(confirm_high(
+            "explorador",
+            "En el explorador o el escritorio esa tecla puede borrar, renombrar o ejecutar.",
+        ));
+    }
+    let text_field = window.and_then(|w| w.focused_is_text) == Some(true);
+    if w.dialog() {
+        let mnemonic = plain
+            && ((character && c.mods.contains("alt")) || (typing && !text_field));
+        if enter || mnemonic {
+            d = d.worst(confirm_high("dialogo", "Aceptar un cuadro de diálogo."));
+        }
+    }
+    if w.is(EDITORS) && runs_code(&c) {
+        d = d.worst(confirm_high(
+            "ejecutar_codigo",
+            "Ese atajo puede compilar o ejecutar código.",
+        ));
     }
     if enter && (w.explorer() || w.start_search()) {
         d = d.worst(confirm_high(
@@ -806,6 +1014,115 @@ pub fn classify_keys(combo: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
         ));
     }
     d
+}
+
+/// Teclas que en el explorador o el escritorio solo navegan o copian.
+fn explorer_safe(c: &Combo) -> bool {
+    let mods: Vec<&str> = c.mods.iter().copied().collect();
+    // La tecla Windows sola abre Inicio.
+    if c.keys.is_empty() {
+        return mods == ["win"];
+    }
+    if c.keys.len() != 1 {
+        return false;
+    }
+    let key = c.keys.iter().next().map_or("", String::as_str);
+    match mods.as_slice() {
+        [] => matches!(
+            key,
+            "up" | "down"
+                | "left"
+                | "right"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+                | "tab"
+                | "escape"
+                | "backspace"
+        ),
+        ["ctrl"] => matches!(key, "c" | "l" | "f" | "n"),
+        ["alt"] => matches!(key, "up" | "down" | "left" | "right" | "tab"),
+        _ => false,
+    }
+}
+
+/// Atajos de compilar, ejecutar o depurar en editores e IDE.
+fn runs_code(c: &Combo) -> bool {
+    let function = c.keys.iter().any(|k| {
+        matches!(
+            k.as_str(),
+            "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11"
+        )
+    });
+    function
+        || (c.mods.contains("ctrl") && c.mods.contains("shift") && (c.has("b") || c.has("r")))
+        || (c.mods.contains("ctrl") && c.mods.contains("alt") && (c.has("n") || c.has("r")))
+        || c.with("ctrl", "r")
+}
+
+fn search_block() -> Decision {
+    Decision::block(
+        "inicio_busqueda",
+        "No escribo en Inicio ni en la búsqueda de Windows; usa open_app para abrir programas.",
+    )
+}
+
+const DANGEROUS_SCHEMES: &[&str] = &["javascript:", "data:", "vbscript:"];
+
+fn dangerous_scheme(text: &str) -> bool {
+    let t: String = text
+        .trim_start()
+        .chars()
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    DANGEROUS_SCHEMES.iter().any(|s| t.starts_with(s))
+}
+
+/// Al pulsar Intro en un navegador: lo que ya hay en el campo (más `extra`)
+/// también cuenta.
+fn focused_value_rules(extra: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
+    let Some(window) = f.window.as_ref().filter(|w| is_browser(w)) else {
+        return Decision::Allow;
+    };
+    let Some(value) = window.focused_value.as_deref() else {
+        return Decision::Allow;
+    };
+    let joined = format!("{value}{extra}");
+    if dangerous_scheme(value) || dangerous_scheme(&joined) {
+        return Decision::block("esquema_no_permitido", "No ejecuto direcciones con código.");
+    }
+    match typed_url(value) {
+        Some(url) => web::classify_url(url, false, &f.taint, cfg),
+        None => Decision::Allow,
+    }
+}
+
+/// Texto que parece una ruta o un nombre de archivo.
+fn path_like(text: &str) -> Option<&str> {
+    let t = text.trim().trim_matches('"').trim();
+    if t.is_empty() || t.chars().count() > 260 || t.contains(['\n', '\r']) {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.contains("://") && !lower.starts_with("file:") {
+        return None;
+    }
+    let separator = t.contains(['\\', '/']);
+    let special = t.starts_with('%')
+        || t.starts_with('~')
+        || t.starts_with('$')
+        || lower.starts_with("shell:")
+        || lower.starts_with("file:")
+        || t.as_bytes().get(1) == Some(&b':');
+    let extension = t.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && (1..=12).contains(&ext.len())
+            && ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && ext.chars().any(|c| c.is_ascii_alphabetic())
+    });
+    (separator || special || extension).then_some(t)
 }
 
 /// Combinaciones que pegan el portapapeles.
@@ -879,6 +1196,10 @@ const LAUNCHERS: &[&str] = &[
 /// El texto entero, si parece una dirección que el navegador abriría.
 fn typed_url(text: &str) -> Option<&str> {
     let t = text.trim();
+    // Antes que los espacios: «javascript: alert(1)» también se ejecuta.
+    if dangerous_scheme(t) {
+        return Some(t);
+    }
     if t.is_empty() || t.chars().any(char::is_whitespace) {
         return None;
     }
@@ -916,6 +1237,9 @@ pub fn classify_text(text: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
     if !find_ibans(text).is_empty() {
         return Decision::block("iban", "No escribo cuentas bancarias (IBAN).");
     }
+    if f.taint.completes_card(text) {
+        return Decision::block("tarjeta", "No escribo números de tarjeta, tampoco por partes.");
+    }
     let mut d = base_rules(f, cfg);
     let Some(window) = f.window.as_ref() else {
         return d;
@@ -939,9 +1263,55 @@ pub fn classify_text(text: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
             return Decision::block("terminal", "No abro consolas ni herramientas de sistema.");
         }
     }
+    if w.search() {
+        return d.worst(search_block());
+    }
+    if w.explorer() && !w.dialog() {
+        d = d.worst(confirm_high(
+            "explorador",
+            "Escribir en el explorador o el escritorio puede renombrar o ejecutar.",
+        ));
+    }
+    if w.dialog() {
+        if window.focused_is_text != Some(true) {
+            d = d.worst(confirm_high(
+                "dialogo",
+                "No sé si hay un campo de texto enfocado en el cuadro de diálogo.",
+            ));
+        }
+        if let Some(path) = path_like(text) {
+            let facts = PathFacts {
+                arg: path.to_string(),
+                ..PathFacts::default()
+            };
+            d = d.worst(paths::classify(&facts, paths::Access::Create, cfg));
+        }
+    }
+    // Un tabulador mueve el foco (quizá a un botón) y un espacio lo pulsa.
+    let form = is_browser(window) || is_store(&w) || w.dialog() || w.process.is_empty();
+    if form && text.contains('\t') {
+        return d.worst(Decision::block(
+            "tabulador",
+            "No escribo tabuladores aquí; usa press_key tab y luego escribe.",
+        ));
+    }
+    if form
+        && window.focused_is_text != Some(true)
+        && text.split(['\n', '\r']).any(|l| l.starts_with(' '))
+    {
+        d = d
+            .worst(classify_keys("space", f, cfg))
+            .worst(confirm_high(
+                "espacio_activa",
+                "Un espacio al principio puede pulsar el botón enfocado.",
+            ));
+    }
     if is_browser(window) {
         if let Some(url) = typed_url(text) {
             d = d.worst(web::classify_url(url, false, &f.taint, cfg));
+        }
+        if let Some((first, _)) = text.split_once(['\n', '\r']) {
+            d = d.worst(focused_value_rules(first, f, cfg));
         }
     }
     d
@@ -966,28 +1336,82 @@ pub fn classify_click(f: &Facts, cfg: &PolicyCfg) -> Decision {
             .worst(payment_rules(Some(target), &f.screen, cfg))
             .worst(blind_browser(Some(target), &f.screen));
     }
-    d = d.worst(label_rules(&click.label));
-    let target = click.window.as_ref().or(window).map(Win::new);
-    // Lanzar una consola con el ratón desde Inicio, el escritorio o el explorador.
-    let shell = target
-        .as_ref()
-        .is_some_and(|w| w.start_search() || w.explorer());
-    let label = padded(&click.label);
-    let label_name = label.trim().strip_suffix(" exe").unwrap_or(label.trim());
-    if shell && (LAUNCHERS.contains(&label_name) || has_phrase(&label, "powershell")) {
-        return Decision::block("terminal", "No abro consolas ni herramientas de sistema.");
-    }
-    let dialog = target.is_some_and(|w| w.dialog());
-    if dialog
-        && matches!(
-            padded(&click.label).trim(),
-            "si" | "yes" | "ok" | "continuar"
+    let target = click.window.as_ref().or(window);
+    let win = target.map(Win::new);
+    // La etiqueta leída por OCR y el nombre del control bajo el punto (un botón
+    // de dos líneas solo aparece entero en este último).
+    let labels: Vec<&str> = std::iter::once(click.label.as_str())
+        .chain(
+            click
+                .element
+                .as_deref()
+                .filter(|e| e.chars().count() <= MAX_ELEMENT_NAME),
         )
-    {
-        d = d.worst(confirm_high("dialogo", "Aceptar un cuadro de diálogo."));
+        .collect();
+    let shop = target.map_or(true, |t| {
+        let w = Win::new(t);
+        is_browser(t) || is_store(&w) || w.process.is_empty()
+    });
+    for raw in labels {
+        // Fuera de navegadores y tiendas un precio suelto suele ser un dato.
+        if price_only(raw) && !shop {
+            d = d.worst(confirm_high("posible_compra", "Es un precio; podría comprar."));
+        } else {
+            d = d.worst(label_rules(raw));
+        }
+        let label = padded(raw);
+        let label_name = label.trim().strip_suffix(" exe").unwrap_or(label.trim());
+        // Lanzar una consola con el ratón desde Inicio, el escritorio o el explorador.
+        if win
+            .as_ref()
+            .is_some_and(|w| w.start_search() || w.explorer())
+            && (LAUNCHERS.contains(&label_name) || has_phrase(&label, "powershell"))
+        {
+            return Decision::block("terminal", "No abro consolas ni herramientas de sistema.");
+        }
+        let any = |list: &[&str]| list.iter().any(|p| has_phrase(&label, p));
+        if win.as_ref().is_some_and(Win::dialog) {
+            if matches!(label.trim(), "si" | "yes" | "ok" | "continuar") {
+                d = d.worst(confirm_high("dialogo", "Aceptar un cuadro de diálogo."));
+            }
+            if any(&[
+                "guardar",
+                "save",
+                "reemplazar",
+                "replace",
+                "abrir",
+                "open",
+            ]) {
+                d = d.worst(confirm_high(
+                    "dialogo_archivo",
+                    "Guardar, reemplazar o abrir un archivo.",
+                ));
+            }
+        }
+        if win.as_ref().is_some_and(|w| w.is(EDITORS))
+            && any(&["run", "debug", "ejecutar", "depurar", "start debugging"])
+        {
+            d = d.worst(confirm_high("ejecutar_codigo", "Puede ejecutar código."));
+        }
+        if target.is_some_and(is_browser) && any(&["inspeccionar", "inspect"]) {
+            d = d.worst(Decision::block(
+                "devtools",
+                "No abro las herramientas de desarrollo.",
+            ));
+        }
+    }
+    // En Inicio y en la búsqueda cualquier resultado puede ejecutar algo.
+    if win.as_ref().is_some_and(Win::search) || window.map(Win::new).is_some_and(|w| w.search()) {
+        d = d.worst(confirm_high(
+            "inicio_busqueda",
+            "Un clic en Inicio o en la búsqueda abre o ejecuta lo que haya ahí.",
+        ));
     }
     d
 }
+
+/// Nombres de control más largos son contenedores, no botones.
+const MAX_ELEMENT_NAME: usize = 120;
 
 // ───────────────────────── Aplicaciones ─────────────────────────
 
@@ -1120,6 +1544,23 @@ const INSTALLER_EXTENSIONS: &[&str] = &[
     "com",
 ];
 
+/// Intérpretes y entornos que abren una consola o ejecutan código.
+fn interpreter_app(name: &str) -> bool {
+    // «python», «python3.12», «pythonw», «Python 3.12 (64-bit)».
+    name.starts_with("python")
+        || name == "idle"
+        || name.starts_with("idle (")
+        || name.starts_with("idle python")
+        || name.starts_with("matlab")
+        || matches!(
+            name,
+            "node" | "node.js" | "nodejs" | "node.js command prompt" | "rgui" | "rstudio"
+        )
+        // Accesos de R: «R x64 4.4.1».
+        || name.starts_with("r x64 ")
+        || name.starts_with("r i386 ")
+}
+
 fn app_candidate(raw: &str, is_query: bool) -> Decision {
     let s = fold(raw);
     // Windows ignora puntos y espacios al final del nombre.
@@ -1179,6 +1620,8 @@ fn app_candidate(raw: &str, is_query: bool) -> Decision {
         .any(|w| BLOCKED_APP_WORDS.contains(&w));
     if BLOCKED_APPS.contains(&stem)
         || BLOCKED_APPS.contains(&bare)
+        || interpreter_app(stem)
+        || interpreter_app(bare)
         || (!is_path && dangerous_word)
         // Con argumentos: «cmd /c …».
         || s.split_whitespace().next().is_some_and(|first| {

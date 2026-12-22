@@ -316,6 +316,8 @@ fn ask_text_confirmation(
         Risk::Low => "bajo",
         Risk::High => "alto",
     };
+    // Lo escrito antes de ver la pregunta no la responde.
+    while lines.try_recv().is_ok() {}
     println!("\n[confirmación] {summary}");
     println!("Riesgo: {risk_label}");
     println!("Detalle:");
@@ -572,5 +574,18 @@ fn run_gui(cfg: Config, paths: Paths) {
             eprintln!("No se pudo iniciar la interfaz gráfica: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffered_input_does_not_approve_a_later_prompt() {
+        let (tx, rx) = mpsc::channel();
+        tx.send("s\n".to_string()).unwrap();
+        drop(tx);
+        assert!(!ask_text_confirmation(&rx, "Borrar", "x", Risk::High));
     }
 }

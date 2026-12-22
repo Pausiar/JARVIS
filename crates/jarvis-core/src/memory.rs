@@ -26,8 +26,28 @@ fn query_terms(query: &str) -> Vec<String> {
         .collect()
 }
 
+/// Mensajes durante los que sigue contando el contenido externo o privado que
+/// entró en la conversación.
+pub const TAINT_SPAN: u32 = 10;
+
+/// Marcas de una conversación: cuántos turnos les quedan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaintMarks {
+    pub untrusted: u32,
+    pub sensitive: u32,
+}
+
 pub struct Memory {
     conn: Mutex<Connection>,
+}
+
+/// Columnas añadidas después: fallan sin más si ya existen.
+fn migrate(conn: &Connection) {
+    for column in ["untrusted", "sensitive"] {
+        let _ = conn.execute_batch(&format!(
+            "ALTER TABLE messages ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"
+        ));
+    }
 }
 
 impl Memory {
@@ -52,6 +72,7 @@ impl Memory {
              );
              CREATE INDEX IF NOT EXISTS idx_messages_id ON messages(id);",
         )?;
+        migrate(&conn);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -73,6 +94,7 @@ impl Memory {
                 created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
              );",
         )?;
+        migrate(&conn);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -84,6 +106,36 @@ impl Memory {
             "INSERT INTO messages (role, content) VALUES (?1, ?2)",
             params![role, content],
         );
+    }
+
+    /// Guarda un mensaje junto con las marcas de la conversación.
+    pub fn save_marked(&self, role: &str, content: &str, marks: TaintMarks) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO messages (role, content, untrusted, sensitive) VALUES (?1, ?2, ?3, ?4)",
+            params![role, content, marks.untrusted, marks.sensitive],
+        );
+    }
+
+    /// Marcas vigentes en los últimos `limit` mensajes.
+    pub fn recent_marks(&self, limit: usize) -> TaintMarks {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT IFNULL(MAX(untrusted), 0), IFNULL(MAX(sensitive), 0) FROM
+             (SELECT untrusted, sensitive FROM messages ORDER BY id DESC LIMIT ?1)",
+            params![limit as i64],
+            |r| {
+                Ok(TaintMarks {
+                    untrusted: r.get(0)?,
+                    sensitive: r.get(1)?,
+                })
+            },
+        )
+        // Si no se puede leer, se asume lo peor.
+        .unwrap_or(TaintMarks {
+            untrusted: TAINT_SPAN,
+            sensitive: TAINT_SPAN,
+        })
     }
 
     /// Últimos `limit` mensajes en orden cronológico.

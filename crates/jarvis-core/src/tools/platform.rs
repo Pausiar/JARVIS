@@ -11,9 +11,19 @@ const MAX_COUNT: u64 = 501;
 
 // ───────────────────────────── Rutas ─────────────────────────────
 
+/// Las rutas de red se rechazan sin consultarlas: basta un acceso para que
+/// Windows envíe las credenciales del usuario al servidor.
+fn refuse_unc(raw: &str, dirs: &KnownDirs) -> Result<(), String> {
+    if jarvis_safety::paths::is_unc(raw, dirs) {
+        return Err("No accedo a carpetas de red.".into());
+    }
+    Ok(())
+}
+
 /// Ruta con la que deben trabajar las herramientas de archivos.
 #[cfg(windows)]
 pub fn resolve_path(raw: &str, dirs: &KnownDirs) -> Result<PathBuf, String> {
+    refuse_unc(raw, dirs)?;
     jarvis_safety::paths::normalize(raw.trim(), dirs)
         .map(PathBuf::from)
         .map_err(|d| match d {
@@ -26,6 +36,7 @@ pub fn resolve_path(raw: &str, dirs: &KnownDirs) -> Result<PathBuf, String> {
 #[cfg(not(windows))]
 pub fn resolve_path(raw: &str, dirs: &KnownDirs) -> Result<PathBuf, String> {
     use std::path::Component;
+    refuse_unc(raw, dirs)?;
     let raw = raw.trim();
     if raw.is_empty() || raw.chars().any(char::is_control) {
         return Err("Ruta no válida.".into());
@@ -103,6 +114,7 @@ pub fn path_facts(arg: &str, dirs: &KnownDirs) -> PathFacts {
         arg: arg.to_string(),
         ..PathFacts::default()
     };
+    // `resolve_path` rechaza las rutas de red antes de cualquier acceso a disco.
     let Ok(path) = resolve_path(arg, dirs) else {
         return facts;
     };
@@ -266,6 +278,32 @@ pub fn window_at(x: i32, y: i32) -> Option<WindowCtx> {
     }
 }
 
+/// Centro de una ventana en coordenadas de pantalla.
+pub fn window_center(hwnd: isize) -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    {
+        win::window_center(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        None
+    }
+}
+
+/// Nombre accesible del control que hay en un punto (UI Automation).
+pub fn element_name_at(x: i32, y: i32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        win::element_name_at(x, y)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        None
+    }
+}
+
 /// Garantiza que la entrada no vaya a JARVIS: si la ventana activa es la
 /// propia, pasa a la siguiente ventana ajena.
 pub fn ensure_external_foreground() -> Result<WindowCtx, String> {
@@ -320,7 +358,7 @@ mod win {
     use super::WindowCtx;
     use std::time::{Duration, Instant};
     use windows::core::{BOOL, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -332,10 +370,13 @@ mod win {
         AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
         QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_DocumentControlTypeId,
+        UIA_EditControlTypeId, UIA_ValuePatternId,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow,
-        GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+        GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
         IsWindowVisible, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
         WindowFromPoint, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
         SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, WDA_EXCLUDEFROMCAPTURE,
@@ -401,36 +442,64 @@ mod win {
             url: None,
             focused_name: None,
             focused_is_password: None,
+            focused_is_text: None,
+            focused_value: None,
         })
     }
 
-    /// Nombre y «es contraseña» del control enfocado (UI Automation).
-    fn focused() -> (Option<String>, Option<bool>) {
+    /// Caracteres del control enfocado que se miran.
+    const MAX_VALUE: usize = 4096;
+
+    fn automation() -> Option<IUIAutomation> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let element = CoCreateInstance::<_, IUIAutomation>(
-                &CUIAutomation,
-                None,
-                CLSCTX_INPROC_SERVER,
-            )
-            .and_then(|a| a.GetFocusedElement());
-            let Ok(element) = element else {
-                return (None, None);
-            };
-            (
-                element
-                    .CurrentName()
-                    .ok()
-                    .map(|n| String::from_utf16_lossy(&n)),
-                element.CurrentIsPassword().ok().map(|b| b.as_bool()),
-            )
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
         }
+    }
+
+    /// Nombre, tipo, contenido y «es contraseña» del control enfocado.
+    fn focused(ctx: &mut WindowCtx) {
+        unsafe {
+            let Some(element) = automation().and_then(|a| a.GetFocusedElement().ok()) else {
+                return;
+            };
+            ctx.focused_name = element
+                .CurrentName()
+                .ok()
+                .map(|n| String::from_utf16_lossy(&n));
+            ctx.focused_is_password = element.CurrentIsPassword().ok().map(|b| b.as_bool());
+            ctx.focused_is_text = element
+                .CurrentControlType()
+                .ok()
+                .map(|t| t == UIA_EditControlTypeId || t == UIA_DocumentControlTypeId);
+            if ctx.focused_is_password != Some(true) {
+                ctx.focused_value = element
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|p| p.CurrentValue())
+                    .ok()
+                    .map(|v| String::from_utf16_lossy(&v).chars().take(MAX_VALUE).collect());
+            }
+        }
+    }
+
+    pub fn element_name_at(x: i32, y: i32) -> Option<String> {
+        unsafe {
+            let element = automation()?.ElementFromPoint(POINT { x, y }).ok()?;
+            let name = String::from_utf16_lossy(&element.CurrentName().ok()?);
+            (!name.trim().is_empty()).then_some(name)
+        }
+    }
+
+    pub fn window_center(hwnd: isize) -> Option<(i32, i32)> {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(handle(hwnd), &mut r).ok()? };
+        Some((r.left + (r.right - r.left) / 2, r.top + (r.bottom - r.top) / 2))
     }
 
     pub fn foreground() -> Option<WindowCtx> {
         let mut ctx = context(unsafe { GetForegroundWindow() })?;
         if !ctx.is_self {
-            (ctx.focused_name, ctx.focused_is_password) = focused();
+            focused(&mut ctx);
         }
         Some(ctx)
     }

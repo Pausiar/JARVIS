@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
 
@@ -21,7 +22,11 @@ pub struct TurnControl {
     /// El agente está moviendo el ratón o el teclado.
     pub gui_active: Arc<AtomicBool>,
     steer: Arc<Mutex<VecDeque<String>>>,
+    approved_at: Arc<Mutex<Option<Instant>>>,
 }
+
+/// Tras aprobar una confirmación, el movimiento del ratón no detiene la tarea.
+pub const APPROVAL_GRACE: Duration = Duration::from_millis(1500);
 
 impl Default for TurnControl {
     fn default() -> Self {
@@ -31,6 +36,7 @@ impl Default for TurnControl {
             locked: Arc::default(),
             gui_active: Arc::default(),
             steer: Arc::default(),
+            approved_at: Arc::default(),
         }
     }
 }
@@ -47,6 +53,19 @@ impl TurnControl {
 
     pub fn stopped(&self) -> bool {
         self.cancel.load(Ordering::SeqCst) || self.locked.load(Ordering::SeqCst)
+    }
+
+    /// El usuario acaba de aprobar una acción.
+    pub fn note_approval(&self) {
+        *self.approved_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// Todavía no cuenta el movimiento del ratón (los clics y Esc sí).
+    pub fn mouse_grace(&self) -> bool {
+        self.approved_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|t| t.elapsed() < APPROVAL_GRACE)
     }
 
     /// Añade una indicación del usuario para el turno en curso.

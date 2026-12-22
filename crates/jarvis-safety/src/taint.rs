@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::redact::fold;
+use crate::redact::{find_cards, fold};
 
 const MAX_URLS: usize = 2000;
 
@@ -15,6 +15,15 @@ pub struct Taint {
     seen_urls: BTreeSet<String>,
     /// Palabras de la orden del usuario (plegadas).
     user_words: BTreeSet<String>,
+    /// Cifras ya tecleadas en esta petición, por tandas.
+    typed: Vec<String>,
+}
+
+/// Tandas de cifras que se recuerdan (una tarjeta tecla a tecla son 19).
+const MAX_TYPED: usize = 32;
+
+fn digits(text: &str) -> String {
+    fold(text).chars().filter(char::is_ascii_digit).collect()
 }
 
 /// Forma canónica para comparar URLs: sin esquema, host en minúsculas.
@@ -58,6 +67,28 @@ impl Taint {
     pub fn add_user_input(&mut self, text: &str) {
         self.user_words.extend(words(text));
         self.record_urls(text);
+    }
+
+    /// Anota lo que se ha tecleado o pegado.
+    pub fn record_typed(&mut self, text: &str) {
+        let d = digits(text);
+        if !d.is_empty() {
+            self.typed.push(d);
+            let extra = self.typed.len().saturating_sub(MAX_TYPED);
+            self.typed.drain(..extra);
+        }
+    }
+
+    /// Si las cifras de `text`, tras las ya tecleadas, forman una tarjeta.
+    pub(crate) fn completes_card(&self, text: &str) -> bool {
+        let new = digits(text);
+        if new.is_empty() || self.typed.is_empty() {
+            return false;
+        }
+        let before = self.typed.join(" ");
+        find_cards(&format!("{before} {new}"))
+            .iter()
+            .any(|r| r.end > before.len() + 1)
     }
 
     /// Incorpora la salida de una herramienta.

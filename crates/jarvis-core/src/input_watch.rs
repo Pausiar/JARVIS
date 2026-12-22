@@ -122,7 +122,10 @@ mod win {
                     .as_ref()
                     .is_some_and(|c| c.gui_active.load(Ordering::SeqCst));
                 let now = at.saturating_duration_since(start).as_millis() as u64;
-                if takeover.feed(ev, now, armed) {
+                // Tras aprobar, el ratón aún se está moviendo hacia su sitio.
+                let grace = matches!(ev, PhysicalInput::Move { .. })
+                    && current.as_ref().is_some_and(TurnControl::mouse_grace);
+                if takeover.feed(ev, now, armed && !grace) {
                     if let Some(c) = &current {
                         c.cancel.store(true, Ordering::SeqCst);
                     }

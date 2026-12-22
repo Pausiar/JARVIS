@@ -10,6 +10,7 @@ use jarvis_safety::{
 use serde_json::Value;
 
 use crate::config::{Config, Paths};
+use crate::text::truncate_chars;
 use crate::tools::system::AppTarget;
 use crate::tools::{files, platform, system};
 
@@ -42,7 +43,8 @@ pub(crate) trait Env: Send + Sync {
     fn active_window(&self) -> Option<WindowCtx>;
     fn restore_window(&self, hwnd: isize) -> Result<(), String>;
     fn is_elevated(&self, window: Option<&WindowCtx>) -> bool;
-    fn screen_text(&self) -> ScreenCtx;
+    /// Texto del monitor donde está la ventana; `Unknown` si no se puede saber.
+    fn screen_text(&self, hwnd: Option<isize>) -> ScreenCtx;
     fn locate_text(&self, query: &str) -> Result<ClickTarget, String>;
     fn resolve_app(&self, name: &str) -> Result<AppTarget, String>;
     fn clipboard(&self) -> Option<String>;
@@ -72,8 +74,11 @@ impl Env for RealEnv {
     fn is_elevated(&self, window: Option<&WindowCtx>) -> bool {
         platform::is_elevated(window)
     }
-    fn screen_text(&self) -> ScreenCtx {
-        match system::screen_text_full(&self.paths, &self.language) {
+    fn screen_text(&self, hwnd: Option<isize>) -> ScreenCtx {
+        let Some(hwnd) = hwnd else {
+            return ScreenCtx::Unknown;
+        };
+        match system::screen_text_full(&self.paths, &self.language, hwnd) {
             Ok(text) if !text.trim().is_empty() => ScreenCtx::Text(text),
             _ => ScreenCtx::Unknown,
         }
@@ -123,6 +128,10 @@ pub struct Checked {
 impl Checked {
     pub fn tool(&self) -> &str {
         &self.snapshot.tool
+    }
+    /// Portapapeles revisado (solo si la llamada pegaba).
+    pub(crate) fn clipboard_text(&self) -> Option<String> {
+        self.snapshot.clipboard.clone()
     }
     pub(crate) fn args(&self) -> &Value {
         &self.snapshot.args
@@ -314,7 +323,19 @@ impl Guard {
             if gui::needs_screen_text(facts.window.as_ref())
                 || target.is_some_and(|w| gui::needs_screen_text(Some(w)))
             {
-                facts.screen = self.env.screen_text();
+                let front = facts.window.as_ref().map(|w| w.hwnd);
+                facts.screen = self.env.screen_text(target.map(|w| w.hwnd).or(front));
+                // El clic cae en otra ventana (quizá en otro monitor): ambas cuentan.
+                if let (Some(t), Some(f)) = (target.map(|w| w.hwnd), front) {
+                    if t != f {
+                        facts.screen = match (facts.screen, self.env.screen_text(Some(f))) {
+                            (ScreenCtx::Text(a), ScreenCtx::Text(b)) => {
+                                ScreenCtx::Text(format!("{a}\n{b}"))
+                            }
+                            _ => ScreenCtx::Unknown,
+                        };
+                    }
+                }
             }
             if let Some(w) = target {
                 facts.elevated |= self.env.is_elevated(Some(w));
@@ -439,6 +460,7 @@ impl Guard {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 a.label == b.label
+                    && a.element == b.element
                     && (a.x - b.x).abs() <= CLICK_TOLERANCE
                     && (a.y - b.y).abs() <= CLICK_TOLERANCE
                     && same_window(a.window.as_ref(), b.window.as_ref())
@@ -578,8 +600,28 @@ fn describe(
     if let Some(w) = window {
         lines.push(format!("Ventana: {w}"));
     }
+    // Qué recibiría un Intro: nombre y contenido del control enfocado.
+    if let Some(w) = &facts.window {
+        if matches!(tool, "press_key" | "type_text") {
+            let name = w.focused_name.as_deref().unwrap_or("").trim();
+            lines.push(format!(
+                "Control enfocado: {}",
+                if name.is_empty() {
+                    "(desconocido)"
+                } else {
+                    name
+                }
+            ));
+            if let Some(value) = w.focused_value.as_deref().filter(|v| !v.is_empty()) {
+                lines.push(format!("Valor del control: {}", truncate_chars(value, 300)));
+            }
+        }
+    }
     if let Some(c) = &facts.click {
         lines.push(format!("Clic en «{}» en ({}, {})", c.label, c.x, c.y));
+        if let Some(e) = &c.element {
+            lines.push(format!("Control bajo el clic: «{}»", truncate_chars(e, 300)));
+        }
     }
     if let Some(text) = &facts.clipboard {
         lines.push(format!("Contenido del portapapeles: {text}"));

@@ -74,6 +74,8 @@ const EXECUTABLE: &[&str] = &[
     "appxbundle",
     "msixbundle",
     "xll",
+    "ahk",
+    "au3",
     "theme",
     "themepack",
 ];
@@ -152,6 +154,20 @@ fn block(rule: &'static str, reason: &str) -> Decision {
 
 fn bad(reason: &str) -> Decision {
     block("ruta_no_valida", reason)
+}
+
+/// Si el texto apunta a un recurso de red (`\\servidor\recurso`). Se decide sin
+/// tocar el disco: el solo hecho de consultarlo enviaría las credenciales.
+pub fn is_unc(raw: &str, dirs: &KnownDirs) -> bool {
+    let s = raw.trim().trim_matches('"').replace('/', "\\");
+    let local_verbatim = s
+        .strip_prefix("\\\\?\\")
+        .or_else(|| s.strip_prefix("\\??\\"))
+        .is_some_and(is_drive);
+    if !local_verbatim && (s.starts_with("\\\\") || s.starts_with("\\??\\")) {
+        return true;
+    }
+    normalize(&s, dirs).is_ok_and(|n| n.starts_with("\\\\"))
 }
 
 /// Ruta Windows absoluta y canónica a partir del texto recibido.
@@ -779,6 +795,15 @@ impl Zones {
                                 Risk::High,
                                 "crea_ejecutable",
                                 "Crea un archivo que puede ejecutar código.",
+                            )
+                        } else if p.has(".vscode")
+                            || (p.inside(&self.home)
+                                && p.comps[self.home.comps.len()].starts_with('.'))
+                        {
+                            Decision::confirm(
+                                Risk::High,
+                                "configuracion_oculta",
+                                "Crea un archivo de configuración que otros programas obedecen.",
                             )
                         } else if p.inside(&self.home)
                             || self.known.iter().any(|k| p.inside(k))

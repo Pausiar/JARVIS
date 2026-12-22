@@ -6,7 +6,7 @@ use crate::control::TurnControl;
 use crate::events::{AppEvent, AssistantState, Events, Risk};
 use crate::guard::{self, Checked, Origin};
 use crate::llm::{toolparse, ChatMessage, LlmError, Router, ToolCall};
-use crate::memory::Memory;
+use crate::memory::{Memory, TaintMarks, TAINT_SPAN};
 use crate::text::{month_name, truncate_chars, weekday_name};
 use crate::tools::ToolRegistry;
 use chrono::{Datelike, Local, Timelike};
@@ -149,6 +149,54 @@ impl ToolOutcome {
     }
 }
 
+/// Contaminación de un turno: la que se aplica y la que ha entrado en él.
+struct Tainting {
+    active: Taint,
+    /// Solo lo absorbido en este turno.
+    fresh: Taint,
+    inherited: TaintMarks,
+}
+
+impl Tainting {
+    fn absorb(&mut self, tool: &str, output: &str) {
+        self.active.absorb(tool, output);
+        self.fresh.absorb(tool, output);
+    }
+
+    /// Lo que se guarda con la respuesta: lo nuevo vale [`TAINT_SPAN`] turnos y
+    /// lo heredado va caducando.
+    fn marks(&self) -> TaintMarks {
+        let next = |fresh: bool, old: u32| {
+            if fresh {
+                TAINT_SPAN
+            } else {
+                old.saturating_sub(1)
+            }
+        };
+        TaintMarks {
+            untrusted: next(self.fresh.untrusted, self.inherited.untrusted),
+            sensitive: next(self.fresh.sensitive, self.inherited.sensitive),
+        }
+    }
+}
+
+/// Texto que una herramienta ha metido en la ventana activa.
+fn typed_text(tool: &str, args: &Value, clipboard: Option<String>) -> Option<String> {
+    let arg = |k: &str| args.get(k).and_then(Value::as_str);
+    match tool {
+        "type_text" => arg("text").map(str::to_string),
+        "press_key" => {
+            let keys = arg("keys")?;
+            if jarvis_safety::gui::is_paste_combo(keys) {
+                clipboard
+            } else {
+                (keys.chars().count() == 1).then(|| keys.to_string())
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Se resuelve cuando hay que abandonar la espera al modelo.
 async fn interrupted(ctl: &TurnControl, locked_at_start: bool, steer: bool) {
     loop {
@@ -272,6 +320,8 @@ TIENES CONTROL REAL DEL EQUIPO mediante herramientas (funciones). Reglas:
 - Si una herramienta falla, lee el error y prueba otra estrategia. No repitas la misma llamada fallida.
 - Si open_app devuelve error, la aplicación NO se ha abierto: dilo con claridad y no afirmes que está abierta.
 - Para hacer clic en algo visible usa click_text (OCR); para leer la pantalla, read_screen; para escribir, type_text; para atajos de teclado, press_key.
+- Para abrir programas usa SIEMPRE open_app: no se puede escribir en el menú Inicio ni en la búsqueda de Windows.
+- En formularios web y cuadros de diálogo no metas tabuladores en type_text: usa press_key 'tab' y luego type_text.
 - En el navegador usa atajos de teclado: press_key 'ctrl+t' (pestaña nueva), 'ctrl+l' (barra de direcciones) y luego type_text con la URL; 'ctrl+w' cierra la pestaña.
 - Tras un clic o una tecla, no encadenes clics a ciegas: si la pantalla ya muestra que la acción funcionó (página cargada, documento nuevo abierto, ventana enfocada), da la tarea por terminada y responde al usuario. No repitas el mismo clic sobre el mismo texto.
 - En cuanto hayas hecho lo que pidió el usuario, responde con una frase breve confirmando el resultado; no sigas haciendo comprobaciones innecesarias.
@@ -295,6 +345,7 @@ Lo que recuerdas del usuario:
     /// Ejecuta el bucle agente para una orden del usuario.
     pub async fn run(&self, input: &str, events: &Events, ctl: &TurnControl) -> AgentOutcome {
         let history = self.memory.recent_messages(10);
+        let inherited = self.memory.recent_marks(10);
         self.memory.save_message("user", input);
 
         let mut messages: Vec<ChatMessage> = vec![ChatMessage::system(self.build_system_prompt())];
@@ -311,7 +362,14 @@ Lo que recuerdas del usuario:
 
         let specs = self.tools.specs();
         let locked_at_start = ctl.locked.load(Ordering::SeqCst);
-        let mut taint = Taint::for_input(input);
+        let mut taint = Tainting {
+            active: Taint::for_input(input),
+            fresh: Taint::default(),
+            inherited,
+        };
+        taint.active.untrusted = inherited.untrusted > 0;
+        // Los recuerdos van en el prompt: son datos privados a la vista del modelo.
+        taint.active.sensitive = inherited.sensitive > 0 || !self.memory.facts(1).is_empty();
         let mut all_text = String::new();
         let mut tools_used: Vec<String> = Vec::new();
         let mut done: Vec<String> = Vec::new();
@@ -323,10 +381,10 @@ Lo que recuerdas del usuario:
 
         loop {
             if must_stop(ctl, locked_at_start) {
-                return self.finish(all_text, tools_used, true, events);
+                return self.finish(all_text, tools_used, true, events, taint.marks());
             }
             for steer in ctl.take_steer() {
-                taint.add_user_input(&steer);
+                taint.active.add_user_input(&steer);
                 self.memory.save_message("user", &steer);
                 messages.push(ChatMessage::user(format!(
                     "(Indicación del usuario durante la tarea) {steer}"
@@ -354,7 +412,7 @@ Lo que recuerdas del usuario:
                 None | Some(Err(LlmError::Cancelled)) => {
                     all_text.push_str(&partial);
                     if must_stop(ctl, locked_at_start) || !ctl.has_steer() {
-                        return self.finish(all_text, tools_used, true, events);
+                        return self.finish(all_text, tools_used, true, events, taint.marks());
                     }
                     // Reiniciar la petición con la indicación nueva.
                     if !partial.trim().is_empty() {
@@ -375,7 +433,7 @@ Lo que recuerdas del usuario:
                         format!("no he podido obtener respuesta del modelo de IA ({detail}). Revise los Ajustes: clave de GitHub/Gemini/NVIDIA o que Ollama esté en marcha")
                     };
                     let report = incomplete(&why, &done);
-                    return self.finish(join(&all_text, &report), tools_used, false, events);
+                    return self.finish(join(&all_text, &report), tools_used, false, events, taint.marks());
                 }
             };
             step += 1;
@@ -398,7 +456,7 @@ Lo que recuerdas del usuario:
                 } else if text.is_empty() {
                     text = incomplete("el modelo no ha dado ninguna respuesta", &done);
                 }
-                return self.finish(text, tools_used, false, events);
+                return self.finish(text, tools_used, false, events, taint.marks());
             }
 
             // El modelo quiere usar herramientas.
@@ -412,7 +470,7 @@ Lo que recuerdas del usuario:
             }
             for call in &turn.tool_calls {
                 if must_stop(ctl, locked_at_start) {
-                    return self.finish(all_text, tools_used, true, events);
+                    return self.finish(all_text, tools_used, true, events, taint.marks());
                 }
                 if ctl.has_steer() {
                     messages.push(ChatMessage::tool(
@@ -433,7 +491,7 @@ Lo que recuerdas del usuario:
                 if repeats >= MAX_REPEATS {
                     let why = format!("estaba repitiendo la misma acción ({})", call.name);
                     let report = incomplete(&why, &done);
-                    return self.finish(join(&all_text, &report), tools_used, false, events);
+                    return self.finish(join(&all_text, &report), tools_used, false, events, taint.marks());
                 }
 
                 let outcome = self
@@ -449,7 +507,7 @@ Lo que recuerdas del usuario:
                     done.push(call.name.clone());
                 }
                 if must_stop(ctl, locked_at_start) {
-                    return self.finish(all_text, tools_used, true, events);
+                    return self.finish(all_text, tools_used, true, events, taint.marks());
                 }
                 if failures >= MAX_FAILURES {
                     let why = format!(
@@ -457,7 +515,7 @@ Lo que recuerdas del usuario:
                         truncate_chars(&plain_error(&outcome.text), 200)
                     );
                     let report = incomplete(&why, &done);
-                    return self.finish(join(&all_text, &report), tools_used, false, events);
+                    return self.finish(join(&all_text, &report), tools_used, false, events, taint.marks());
                 }
                 messages.push(ChatMessage::tool(call.id.clone(), outcome.text));
             }
@@ -476,9 +534,15 @@ Lo que recuerdas del usuario:
         match summary {
             Some(Ok(turn)) => report = join(&report, turn.content.trim()),
             Some(Err(e)) => tracing::warn!("Error en el resumen final del agente: {e}"),
-            None => return self.finish(all_text, tools_used, true, events),
+            None => return self.finish(all_text, tools_used, true, events, taint.marks()),
         }
-        self.finish(join(&all_text, &report), tools_used, false, events)
+        self.finish(
+            join(&all_text, &report),
+            tools_used,
+            false,
+            events,
+            taint.marks(),
+        )
     }
 
     /// Valida, revisa, confirma si hace falta y ejecuta una llamada.
@@ -487,7 +551,7 @@ Lo que recuerdas del usuario:
         call: &ToolCall,
         events: &Events,
         ctl: &TurnControl,
-        taint: &mut Taint,
+        taint: &mut Tainting,
         locked_at_start: bool,
     ) -> ToolOutcome {
         let name = call.name.clone();
@@ -511,7 +575,8 @@ Lo que recuerdas del usuario:
         }
 
         let tools = self.tools.clone();
-        let (n, a, t) = (name.clone(), args, taint.clone());
+        let typed_args = args.clone();
+        let (n, a, t) = (name.clone(), args, taint.active.clone());
         let checked =
             match tokio::task::spawn_blocking(move || tools.check(&n, &a, &t, Origin::Agent)).await
             {
@@ -544,6 +609,10 @@ Lo que recuerdas del usuario:
                         a = self.confirm.ask(events, &checked, &name) => a,
                         _ = interrupted(ctl, locked_at_start, false) => false,
                     };
+                    if approved {
+                        // La mano sigue en el ratón tras pulsar «Permitir».
+                        ctl.note_approval();
+                    }
                     if !approved {
                         self.tools.log_refusal(&checked, ctl, "usuario", "denegado");
                         return ToolOutcome {
@@ -558,6 +627,7 @@ Lo que recuerdas del usuario:
         }
 
         events.status(format!("Ejecutando {name}…"));
+        let pasted = checked.clipboard_text();
         let tools = self.tools.clone();
         let ctl2 = ctl.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -568,6 +638,11 @@ Lo que recuerdas del usuario:
         .unwrap_or_else(|e| Err(format!("fallo interno: {e}")));
 
         let failed = result.is_err();
+        if !failed {
+            if let Some(text) = typed_text(&name, &typed_args, pasted) {
+                taint.active.record_typed(&text);
+            }
+        }
         let mut output = match result {
             Ok(out) => {
                 events.status(format!(
@@ -623,13 +698,17 @@ Lo que recuerdas del usuario:
         tools: Vec<String>,
         cancelled: bool,
         events: &Events,
+        marks: TaintMarks,
     ) -> AgentOutcome {
         let text = text.trim().to_string();
         if cancelled {
-            self.memory
-                .save_message("assistant", format!("{text} {INTERRUPTED}").trim());
+            self.memory.save_marked(
+                "assistant",
+                format!("{text} {INTERRUPTED}").trim(),
+                marks,
+            );
         } else if !text.is_empty() {
-            self.memory.save_message("assistant", &text);
+            self.memory.save_marked("assistant", &text, marks);
         }
         events.emit(AppEvent::Response {
             text: text.clone(),

@@ -187,3 +187,18 @@ fn exfiltration() {
     );
     assert_eq!(d, Decision::Allow);
 }
+
+/// El navegador convierte «ſ» en «s».
+#[test]
+fn long_s_host_is_not_a_bypass() {
+    let d = jarvis_safety::web::classify_url(
+        "https://www.redſys.es/x",
+        false,
+        &jarvis_safety::Taint::default(),
+        &jarvis_safety::PolicyCfg::default(),
+    );
+    assert!(matches!(
+        d,
+        jarvis_safety::Decision::Block { rule: "pagos", .. }
+    ));
+}

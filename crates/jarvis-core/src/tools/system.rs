@@ -519,7 +519,10 @@ pub(crate) fn resolve_app(name: &str) -> Result<AppTarget, String> {
 
     // Ruta directa: solo absoluta y local.
     let direct = PathBuf::from(query);
-    if direct.is_absolute() && !query.starts_with(r"\\") && direct.exists() {
+    if direct.is_absolute()
+        && !jarvis_safety::paths::is_unc(query, &KnownDirs::default())
+        && direct.exists()
+    {
         let real = platform_real(&direct);
         return Ok(AppTarget::file(query, &real));
     }
@@ -1031,10 +1034,19 @@ impl Drop for OcrShot {
     }
 }
 
-/// Líneas reconocidas en el monitor principal y el origen de este.
-fn ocr_screen(paths: &Paths, language: &str) -> Result<(Vec<OcrLine>, i32, i32), String> {
+/// Monitor en el que está el centro de la ventana.
+fn window_monitor(hwnd: isize) -> Result<xcap::Monitor, String> {
+    let (x, y) = platform::window_center(hwnd).ok_or("No sé dónde está la ventana")?;
+    xcap::Monitor::from_point(x, y).map_err(|e| format!("La ventana no está en ningún monitor: {e}"))
+}
+
+/// Líneas reconocidas en un monitor y el origen de este.
+fn ocr_screen(
+    paths: &Paths,
+    language: &str,
+    monitor: xcap::Monitor,
+) -> Result<(Vec<OcrLine>, i32, i32), String> {
     platform::exclude_own_windows_from_capture();
-    let monitor = primary_monitor()?;
     let mx = monitor.x().unwrap_or(0);
     let my = monitor.y().unwrap_or(0);
     let img = monitor
@@ -1060,9 +1072,14 @@ fn language_tag(lang: &str) -> String {
     }
 }
 
-/// Todo el texto visible, sin recortar (para la política de seguridad).
-pub(crate) fn screen_text_full(paths: &Paths, language: &str) -> Result<String, String> {
-    let (lines, _, _) = ocr_screen(paths, language)?;
+/// Todo el texto del monitor donde está la ventana, sin recortar (para la
+/// política de seguridad). Si no se sabe cuál es, falla: no vale otro monitor.
+pub(crate) fn screen_text_full(
+    paths: &Paths,
+    language: &str,
+    hwnd: isize,
+) -> Result<String, String> {
+    let (lines, _, _) = ocr_screen(paths, language, window_monitor(hwnd)?)?;
     Ok(lines
         .iter()
         .map(|l| l.text.trim())
@@ -1083,7 +1100,12 @@ pub(crate) fn clipboard_text() -> Option<String> {
 
 #[cfg(windows)]
 pub(crate) fn read_screen_text(paths: &Paths, language: &str) -> Result<String, String> {
-    let (lines, _, _) = ocr_screen(paths, language)?;
+    // El monitor de la ventana activa; si no se sabe, el principal.
+    let monitor = platform::foreground()
+        .filter(|w| !w.is_self)
+        .and_then(|w| window_monitor(w.hwnd).ok())
+        .map_or_else(primary_monitor, Ok)?;
+    let (lines, _, _) = ocr_screen(paths, language, monitor)?;
     let text = lines
         .iter()
         .map(|l| l.text.trim())
@@ -1179,8 +1201,10 @@ pub(crate) fn locate_text(paths: &Paths, language: &str, query: &str) -> Result<
     if query.trim().is_empty() {
         return Err("Texto de búsqueda vacío".into());
     }
-    input_window()?;
-    let (lines, mx, my) = ocr_screen(paths, language)?;
+    let monitor = input_window()?
+        .and_then(|hwnd| window_monitor(hwnd).ok())
+        .map_or_else(primary_monitor, Ok)?;
+    let (lines, mx, my) = ocr_screen(paths, language, monitor)?;
     let Some(m) = best_match(&lines, query) else {
         let sample = lines
             .iter()
@@ -1200,6 +1224,7 @@ pub(crate) fn locate_text(paths: &Paths, language: &str, query: &str) -> Result<
         x,
         y,
         window: platform::window_at(x, y),
+        element: platform::element_name_at(x, y),
     })
 }
 
