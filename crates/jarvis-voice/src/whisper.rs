@@ -1,8 +1,8 @@
 //! Reconocimiento de voz local con whisper.cpp (whisper-rs, CPU, multihilo).
 //!
 //! Modelos (archivos oficiales de `ggerganov/whisper.cpp` en Hugging Face):
-//! - "turbo" → large-v3-turbo q5_0 (~574 MB), preciso y rápido. Por defecto.
-//! - "small" → small q5_1 (~190 MB), preciso y ligero.
+//! - "small" → small q5_1 (~190 MB), preciso y rápido en CPU. Por defecto.
+//! - "turbo" → large-v3-turbo q5_0 (~574 MB), el más preciso pero mucho más lento en CPU.
 //! - "base"  → base q5_1 (~60 MB), básico.
 
 use anyhow::{anyhow, Context, Result};
@@ -15,7 +15,7 @@ fn model_spec(model: &str) -> (&'static str, &'static str, &'static str) {
     match model.trim().to_lowercase().as_str() {
         "small" => ("ggerganov/whisper.cpp", "ggml-small-q5_1.bin", "small"),
         "base" => ("ggerganov/whisper.cpp", "ggml-base-q5_1.bin", "base"),
-        // "turbo" (por defecto) u otro valor → large-v3-turbo cuantizado
+        // "turbo" u otro valor → large-v3-turbo cuantizado
         _ => (
             "ggerganov/whisper.cpp",
             "ggml-large-v3-turbo-q5_0.bin",
@@ -166,10 +166,12 @@ impl WhisperEngine {
         params.set_print_timestamps(false);
         params.set_n_threads(threads);
         // Whisper codifica siempre 30 s de audio aunque la frase sea corta.
-        // Ajustar el contexto de audio al tamaño real acelera mucho en CPU; el mínimo de
-        // 768 (unos 15 s de audio) evita que se degraden las frases cortas.
+        // Ajustar el contexto de audio al tamaño real acelera mucho en CPU. El mínimo de 256
+        // (unos 5,1 s de audio) deja siempre ~1,3 s de margen tras la frase, como el +64.
+        // Medido con frases de 2,7–4,6 s: small pasa de ~2,1 s a ~1,0 s por orden y mantiene
+        // la precisión; bajar de 256 (o quitar las marcas de tiempo) degrada el texto.
         let frames = samples.len() / 160;
-        let audio_ctx = (frames / 2 + 64).clamp(768, 1500) as i32;
+        let audio_ctx = (frames / 2 + 64).clamp(256, 1500) as i32;
         params.set_audio_ctx(audio_ctx);
 
         let loaded = self.loaded.as_mut().expect("modelo cargado");

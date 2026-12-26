@@ -1,6 +1,6 @@
 # Seguridad de J.A.R.V.I.S.
 
-Este documento describe qué protege JARVIS, cómo lo hace y, sobre todo, **qué no puede garantizar**. Está escrito a partir del código de la versión 1.2.0. Si algo aquí no coincide con lo que ves en tu equipo, toma el código como referencia y avísanos.
+Este documento describe qué protege JARVIS, cómo lo hace y, sobre todo, **qué no puede garantizar**. Está escrito a partir del código de la versión 1.2.1. Si algo aquí no coincide con lo que ves en tu equipo, toma el código como referencia y avísanos.
 
 > **Todo lo que sigue es «en la medida de lo posible», no una garantía.** Las palabras «bloquear» y «siempre» describen lo que hace la política cuando reconoce la situación; reconocerla depende de lo que Windows, el OCR y UI Automation dejan ver.
 
@@ -93,7 +93,7 @@ Son varias vías independientes. Todas cancelan la tarea en curso, deniegan las 
 3. **Doble pulsación de Esc** (`takeover_double_esc`, solo en Windows).
 4. **Mover el ratón** durante una automatización (`takeover_mouse`). Solo cuenta un movimiento deliberado: el detector ignora la deriva lenta y el ruido pequeño. Durante 1,5 s después de aprobar una confirmación el movimiento no cuenta (los clics y Esc sí).
 5. **Voz**: «para», «cállate», «silencio», «detente» o «basta», mientras JARVIS trabaja o habla. Se aceptan sin decir la palabra de activación.
-6. **Parada de emergencia (PARADA)**: detiene todo **y bloquea las herramientas** hasta que se libere el bloqueo. Mientras esté activa, el agente no ejecuta ninguna herramienta.
+6. **Parada de emergencia (PARADA)**: hay que pulsar el botón **dos veces** (la segunda confirmación vale 4 s). Detiene todo **y bloquea las herramientas**; mientras esté activa, el agente no ejecuta ninguna herramienta. Se reactivan con el botón **Reactivar** de la ventana o diciendo o escribiendo «reactivar» (también «desbloquear» o «desbloquear las herramientas»).
 
 Lo que el micrófono capta mientras JARVIS habla (y 0,7 s después) solo sirve para parar o denegar: así una web leída en voz alta no puede darle órdenes. Para pedirle otra cosa, espera a que termine o usa pulsar-para-hablar.
 

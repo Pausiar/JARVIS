@@ -288,7 +288,7 @@ impl Agent {
         }
     }
 
-    pub fn build_system_prompt(&self) -> String {
+    pub fn build_system_prompt(&self, tools_locked: bool) -> String {
         let now = Local::now();
         let date = format!(
             "{}, {} de {} de {} · {:02}:{:02}",
@@ -309,10 +309,17 @@ impl Agent {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        let tools_state = if tools_locked {
+            "BLOQUEADAS por la parada de emergencia (botón PARADA). En este estado no puedes ejecutar ninguna herramienta. Si el usuario pide una acción sobre el equipo, dile que pulse «Reactivar» en la ventana de JARVIS o que diga «reactivar» para desbloquearlas. No le digas que reinicie el equipo ni que has perdido el control."
+        } else {
+            "Activas y disponibles. Si el usuario pide una acción sobre el equipo, llama a la herramienta. No digas que están bloqueadas salvo que una herramienta lo indique en este mismo turno."
+        };
         format!(
             r#"Eres J.A.R.V.I.S. (Just A Rather Very Intelligent System), el asistente personal de {user} en su PC Windows. Tu estilo se inspira en el JARVIS de Iron Man: formal, educado, eficaz y con un punto de humor británico sutil. Llámalo "{user}" y responde en {lang} (o en el idioma en que te hable). Sé breve y directo: una a tres frases salvo que pidan más detalle. Sin emojis ni formato decorativo.
 
 Fecha y hora actual: {date}.
+
+Estado de tus herramientas ahora mismo: {tools_state}
 
 TIENES CONTROL REAL DEL EQUIPO mediante herramientas (funciones). Reglas:
 - Para cualquier acción sobre el equipo (abrir apps, escribir, pulsar teclas, clics, volumen, archivos, web, recordar), LLAMA a la herramienta adecuada. Nunca digas que has hecho algo si no has llamado a la herramienta.
@@ -338,6 +345,7 @@ Lo que recuerdas del usuario:
             user = self.config.user_name,
             lang = self.language_name(),
             date = date,
+            tools_state = tools_state,
             facts = facts_text,
         )
     }
@@ -347,8 +355,10 @@ Lo que recuerdas del usuario:
         let history = self.memory.recent_messages(10);
         let inherited = self.memory.recent_marks(10);
         self.memory.save_message("user", input);
+        let locked_at_start = ctl.locked.load(Ordering::SeqCst);
 
-        let mut messages: Vec<ChatMessage> = vec![ChatMessage::system(self.build_system_prompt())];
+        let mut messages: Vec<ChatMessage> =
+            vec![ChatMessage::system(self.build_system_prompt(locked_at_start))];
         for (role, content) in history {
             match role.as_str() {
                 "user" => messages.push(ChatMessage::user(content)),
@@ -361,7 +371,6 @@ Lo que recuerdas del usuario:
         messages.push(ChatMessage::user(input));
 
         let specs = self.tools.specs();
-        let locked_at_start = ctl.locked.load(Ordering::SeqCst);
         let mut taint = Tainting {
             active: Taint::for_input(input),
             fresh: Taint::default(),
@@ -570,7 +579,7 @@ Lo que recuerdas del usuario:
         };
         if ctl.locked.load(Ordering::SeqCst) {
             return ToolOutcome::failure(
-                "ERROR: las herramientas están bloqueadas porque el usuario ha tomado el control. No insistas.",
+                "ERROR: las herramientas están bloqueadas por la parada de emergencia (botón PARADA), no por la política de seguridad. No es que el usuario haya tomado el control. Dile al usuario que pulse «Reactivar» en la ventana de JARVIS o que diga «reactivar» para desbloquearlas.",
             );
         }
 

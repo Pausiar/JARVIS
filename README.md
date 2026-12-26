@@ -112,7 +112,7 @@ Con el instalador, usa `%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe` en lugar de `
 - **Voz ON/OFF**: activa o silencia las respuestas habladas.
 - **Atajo global**: `Ctrl+Shift+J` muestra u oculta la ventana (configurable en `hotkey`).
 - **Detener**: botón **Detener**, atajo `Ctrl+Shift+K`, doble Esc, mover el ratón durante una automatización, o di «para» / «cállate» / «silencio» mientras trabaja o habla.
-- **Parada de emergencia**: botón **PARADA** (detiene todo y bloquea las herramientas hasta desbloquear).
+- **Parada de emergencia**: botón **PARADA** (hay que pulsarlo dos veces; detiene todo y bloquea las herramientas). Se reactivan con el botón **Reactivar** o diciendo o escribiendo «reactivar».
 - **Indicaciones sobre la marcha**: si escribes o dices algo mientras JARVIS trabaja, se añade a la tarea en curso.
 - **Confirmaciones**: las acciones sensibles muestran un aviso con **Permitir / Denegar**. Las de riesgo bajo se pueden aprobar también por voz con «confirmo»; las de riesgo alto solo con el botón. Detalle en [SEGURIDAD.md](docs/SEGURIDAD.md).
 
@@ -159,7 +159,7 @@ Cada una pasa por la puerta de seguridad. Lo que no está en la lista se bloquea
 | `wake_word_enabled` | `true` | Escucha continua con wake word. |
 | `mic_enabled` | `true` | Abrir el micrófono al arrancar. |
 | `vad_threshold` | `0.02` | Sensibilidad del detector de voz (súbela si hay ruido). |
-| `whisper_model` | `"turbo"` | `turbo` (large-v3-turbo, más preciso), `small` o `base` (más ligero y rápido). |
+| `whisper_model` | `"small"` | `small` (recomendado, rápido en CPU), `turbo` (large-v3-turbo, más preciso pero lento) o `base` (más ligero, menos preciso). El antiguo valor por defecto `turbo` se migra a `small` una sola vez (ver [NOTAS-1.2.1.md](docs/NOTAS-1.2.1.md)). |
 | `whisper_language` | `"es"` | Idioma de transcripción o `"auto"`. |
 | `tts_enabled` | `true` | Respuestas habladas al arrancar. |
 | `tts_engine` | `"neural"` | Motor de voz: `neural` (Supertonic 3 local, más humano) o `system` (voces de Windows). |
@@ -216,7 +216,7 @@ installer/jarvis.nsi            Instalador NSIS: accesos directos, desinstalador
 scripts/build-installer.ps1     Compila y empaqueta el instalador en dist/
 .github/workflows/release.yml   Compila y publica el instalador en Releases (tags v*)
 .github/workflows/ci.yml        Pruebas de jarvis-safety y jarvis-core en Windows (push y PR)
-docs/                           Web de GitHub Pages, SEGURIDAD.md y NOTAS-1.2.0.md
+docs/                           Web de GitHub Pages, SEGURIDAD.md, NOTAS-1.2.0.md y NOTAS-1.2.1.md
 ```
 
 Flujo de una orden:
@@ -238,7 +238,7 @@ voz/texto → backend → fastpath (instantáneo) ─┐
 - **SQLite con WAL y una sola conexión** compartida, en vez de 26 conexiones repartidas por el código.
 - **Cliente HTTP reutilizable** con timeouts, en vez de `requests` suelto.
 - **Atajos locales** (hora, volumen, captura, memoria simple…) que evitan la llamada al LLM; el resto se resuelve con *tool calling* nativo en vez de etiquetas `[ACTION:{...}]` parseadas con regex.
-- **Voz**: wake word difusa («jarvis/yarvis/harvis/jarbis»), barge-in, TTS por frases durante el streaming con voz neuronal local Supertonic 3 (respaldo: WinRT), y Whisper en whisper.cpp (whisper-rs, sin Python ni CTranslate2).
+- **Voz**: wake word difusa («jarvis/yarvis/harvis/jarbis»), barge-in, TTS por frases durante el streaming con voz neuronal local Supertonic 3 (respaldo: WinRT), y Whisper en whisper.cpp (whisper-rs, sin Python ni CTranslate2; modelo `small` por defecto y contexto de audio ajustado a la frase).
 - **Seguridad**: sin rutas ni tokens hardcodeados; el prompt es genérico (sin reglas específicas del autor original); cada herramienta pasa por la puerta de seguridad (`jarvis-safety`), con borrado a la Papelera, PowerShell restringido y registro de auditoría. `data/` está ignorado por git. Ver [SEGURIDAD.md](docs/SEGURIDAD.md).
 
 ---
@@ -266,7 +266,7 @@ Detalle, límites y qué no se puede garantizar: [docs/SEGURIDAD.md](docs/SEGURI
 - **Quiero volver a Nemotron**: si lo elegiste a propósito, vuelve a seleccionarlo en Ajustes; la migración a Qwen se hace una sola vez (ver [NOTAS-1.2.0.md](docs/NOTAS-1.2.0.md)).
 - **Una acción se bloquea o pide confirmación**: es lo previsto por la política. JARVIS debe explicar el motivo, y la decisión queda registrada en `data/logs/audit-AAAA-MM.jsonl`. Detalle en [SEGURIDAD.md](docs/SEGURIDAD.md).
 - **El modelo local no usa herramientas**: elige un modelo con *tool calling* (por ejemplo `qwen2.5:7b`, `llama3.1:8b`).
-- **La voz tarda**: cambia `whisper_model` a `small` (~3 s por orden) o `base`, o afina `vad_threshold`.
+- **La voz tarda**: el modelo por defecto es `small` con el contexto de audio ajustado a la frase (~1 s por orden en CPU, frente a ~6–8 s con `turbo`). Si aún tarda, prueba `whisper_model: "base"`, o afina `vad_threshold`. Si tenías `turbo` en `config.json`, se migra a `small` una sola vez.
 - **No me oye / se activa solo**: ajusta `vad_threshold` (súbelo con ruido ambiente, bájalo si hablas bajo) o usa push-to-talk.
 - **OCR devuelve error de idioma**: instala el paquete de idioma español en Windows (Configuración → Hora e idioma → Idioma y región → Agregar idioma → Español → Voz y reconocimiento de voz / OCR).
 - **Descarga del modelo de voz fallida**: revisa la conexión; los archivos van a `data/models/whisper-*` y `data/models/supertonic3/`. Puede copiarlos manualmente desde Hugging Face (`ggerganov/whisper.cpp`: `ggml-large-v3-turbo-q5_0.bin`, `ggml-small-q5_1.bin`, `ggml-base-q5_1.bin`; `Supertone/supertonic-3`: `onnx/*` y `voice_styles/*`). Si falla la voz neuronal, JARVIS usa las voces de Windows; también puedes fijar `"tts_engine": "system"`.
@@ -278,11 +278,11 @@ Detalle, límites y qué no se puede garantizar: [docs/SEGURIDAD.md](docs/SEGURI
 
 - Las herramientas de control del sistema y el OCR están implementadas para Windows; el TTS del sistema también (la voz neuronal Supertonic 3 funciona en cualquier sistema con altavoz).
 - El instalador es por usuario (no pide administrador) y solo existe para Windows.
-- Whisper y Supertonic 3 corren en CPU (no se usa la GPU); `turbo` es el más preciso (~8 s por orden) y `small` el más equilibrado (~3 s); `base` es más ligero pero menos preciso. La voz neuronal sintetiza unas 4 veces más rápido que en tiempo real.
+- Whisper y Supertonic 3 corren en CPU (no se usa la GPU); `small` es el modelo por defecto (~1 s por orden en CPU), `turbo` es algo más preciso pero mucho más lento (~6–8 s) y `base` es más ligero pero menos preciso. La voz neuronal sintetiza unas 4 veces más rápido que en tiempo real.
 - `fetch_url` devuelve texto plano de la página; no ejecuta JavaScript.
 - No incluye calendario, plugins dinámicos ni notificaciones proactivas del proyecto original.
 - La detección de compras y pagos es heurística y no lee la URL de la barra del navegador. OCR mira el monitor donde está la ventana que recibe la acción. Lista completa en [SEGURIDAD.md](docs/SEGURIDAD.md), sección 5.
-- La versión 1.2.0 todavía no se ha probado en un PC real con Windows; la lista de prueba manual está en [NOTAS-1.2.0.md](docs/NOTAS-1.2.0.md).
+- Los cambios de la 1.2.1 están probados con tests, `--doctor` y `--transcribe`; falta la prueba manual de la ventana y el micrófono con el modelo real ([NOTAS-1.2.1.md](docs/NOTAS-1.2.1.md)). La lista de prueba manual general sigue en [NOTAS-1.2.0.md](docs/NOTAS-1.2.0.md).
 
 ---
 

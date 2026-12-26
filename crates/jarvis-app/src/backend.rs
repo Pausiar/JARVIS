@@ -246,7 +246,7 @@ impl Core {
         self.events.emit(AppEvent::ToolsLocked(true));
         self.stop_all(None);
         self.events.emit(AppEvent::Stopped {
-            reason: "Parada de emergencia: herramientas bloqueadas.".into(),
+            reason: "Parada de emergencia: herramientas bloqueadas. Pulse «Reactivar» o diga «reactivar» para continuar.".into(),
         });
     }
 
@@ -704,6 +704,31 @@ fn is_confirm_phrase(words: &str) -> bool {
     matches!(words, "si confirmo" | "confirmo" | "confirmar")
 }
 
+/// Órdenes para quitar la parada de emergencia (bloqueo de herramientas).
+fn is_unlock_phrase(words: &str) -> bool {
+    matches!(
+        words,
+        "reactivar"
+            | "reactiva"
+            | "reactivar herramientas"
+            | "reactivar las herramientas"
+            | "reactiva herramientas"
+            | "reactiva las herramientas"
+            | "desbloquear"
+            | "desbloquea"
+            | "desbloquear herramientas"
+            | "desbloquear las herramientas"
+            | "desbloquea herramientas"
+            | "desbloquea las herramientas"
+            | "quitar la parada"
+            | "quita la parada"
+            | "liberar el control"
+            | "libera el control"
+            | "liberar el bloqueo"
+            | "unlock"
+    )
+}
+
 fn is_deny_phrase(words: &str) -> bool {
     matches!(words, "no" | "cancela" | "cancelar")
 }
@@ -712,6 +737,7 @@ fn is_deny_phrase(words: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 enum Route {
     Stop,
+    Unlock,
     Deny,
     Approve,
     IgnoreEcho,
@@ -723,6 +749,8 @@ enum Route {
 fn route(words: &str, from_voice: bool, echo: bool, busy: bool, confirming: bool) -> Route {
     if is_stop_phrase(words) {
         Route::Stop
+    } else if is_unlock_phrase(words) && !(from_voice && echo) {
+        Route::Unlock
     } else if confirming && is_deny_phrase(words) {
         Route::Deny
     } else if from_voice && echo {
@@ -743,9 +771,16 @@ fn route(words: &str, from_voice: bool, echo: bool, busy: bool, confirming: bool
 }
 
 /// Frases que el micrófono acepta sin wake word mientras JARVIS está activo.
-fn passes_without_wake(words: &str, busy: bool, speaking: bool, confirming: bool) -> bool {
+fn passes_without_wake(
+    words: &str,
+    busy: bool,
+    speaking: bool,
+    confirming: bool,
+    locked: bool,
+) -> bool {
     ((busy || speaking || confirming) && matches!(words, "para" | "callate" | "silencio"))
         || (confirming && (is_confirm_phrase(words) || is_deny_phrase(words)))
+        || (locked && is_unlock_phrase(words))
 }
 
 fn echo_risk(speaking: bool, ended_ago: Option<Duration>) -> bool {
@@ -794,6 +829,17 @@ fn handle_input(core: &Arc<Core>, text: String, from_voice: bool, echo: bool) {
             core.stop_all(Some("Detenido."));
             if !busy {
                 core.events.emit(cancelled_response());
+            }
+        }
+        Route::Unlock => {
+            if from_voice {
+                core.events.emit(AppEvent::Transcript(text));
+            }
+            if core.locked.load(Ordering::SeqCst) {
+                core.unlock();
+                core.events.status("Herramientas desbloqueadas.");
+            } else {
+                core.events.status("Las herramientas ya están activas.");
             }
         }
         Route::Deny => {
@@ -1186,6 +1232,7 @@ fn spawn_voice_worker(
                                     core.is_busy(),
                                     core.is_speaking(),
                                     core.is_confirming(),
+                                    core.locked.load(Ordering::SeqCst),
                                 )
                             {
                                 awaiting_until = None;
@@ -1350,6 +1397,13 @@ mod tests {
         assert_eq!(r("mejor en Edge", true, false, true, false), Route::Steer);
         assert_eq!(r("para", false, false, true, false), Route::Stop);
         assert_eq!(r("para", true, true, true, true), Route::Stop);
+        assert_eq!(r("reactivar", false, false, false, false), Route::Unlock);
+        assert_eq!(
+            r("desbloquear las herramientas", false, false, false, true),
+            Route::Unlock
+        );
+        // El eco de la voz de JARVIS no desbloquea nada.
+        assert_eq!(r("reactivar", true, true, true, false), Route::IgnoreEcho);
         assert_eq!(r("no", true, true, true, true), Route::Deny);
         assert_eq!(r("cancela", false, false, true, true), Route::Deny);
         assert_eq!(r("no", false, false, false, false), Route::NewTurn);
@@ -1399,13 +1453,16 @@ mod tests {
 
     #[test]
     fn wake_free_phrases_only_when_active() {
-        assert!(!passes_without_wake("para", false, false, false));
-        assert!(passes_without_wake("para", true, false, false));
-        assert!(passes_without_wake("silencio", false, true, false));
-        assert!(!passes_without_wake("basta", true, true, false));
-        assert!(!passes_without_wake("confirmo", true, true, false));
-        assert!(passes_without_wake("si confirmo", true, false, true));
-        assert!(passes_without_wake("no", true, false, true));
+        assert!(!passes_without_wake("para", false, false, false, false));
+        assert!(passes_without_wake("para", true, false, false, false));
+        assert!(passes_without_wake("silencio", false, true, false, false));
+        assert!(!passes_without_wake("basta", true, true, false, false));
+        assert!(!passes_without_wake("confirmo", true, true, false, false));
+        assert!(passes_without_wake("si confirmo", true, false, true, false));
+        assert!(passes_without_wake("no", true, false, true, false));
+        // Con las herramientas bloqueadas se puede pedir reactivarlas sin wake word.
+        assert!(passes_without_wake("reactivar", false, false, false, true));
+        assert!(!passes_without_wake("reactivar", false, false, false, false));
     }
 
     #[test]

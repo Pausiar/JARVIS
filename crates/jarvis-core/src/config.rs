@@ -11,7 +11,7 @@ pub const NVIDIA_DEFAULT_MODEL: &str = "qwen/qwen4-35b-a3b";
 
 /// Versión actual del esquema de `config.json`. Un fichero sin `config_version`
 /// se considera de la versión 0 (anterior) y se migra al cargarlo.
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 /// Modelos NVIDIA que fueron el valor por defecto en versiones anteriores y
 /// que la migración (solo para `config_version < 2`) sustituye por el actual.
@@ -65,7 +65,7 @@ pub struct Config {
     /// Umbral mínimo de energía (RMS) para detectar voz.
     pub vad_threshold: f32,
 
-    /// "turbo" (large-v3-turbo cuantizado, recomendado), "small", "base" o "tiny".
+    /// "small" (recomendado, rápido en CPU), "turbo" (large-v3-turbo, más preciso pero lento) o "base".
     pub whisper_model: String,
     /// Idioma para Whisper ("es", "en", ... o "auto").
     pub whisper_language: String,
@@ -123,7 +123,7 @@ impl Default for Config {
             wake_word_enabled: true,
             mic_enabled: true,
             vad_threshold: 0.02,
-            whisper_model: "turbo".into(),
+            whisper_model: "small".into(),
             whisper_language: "es".into(),
             tts_enabled: true,
             tts_engine: "neural".into(),
@@ -293,27 +293,34 @@ impl Config {
         cfg
     }
 
-    /// Migra un fichero anterior a `CONFIG_VERSION`. Solo actúa si `config_version < 2`:
-    /// el modelo NVIDIA vacío o un nemotron antiguo pasa a Qwen, el timeout 90 s pasa a
-    /// 120 s y 8 o 16 pasos pasan a 25. Después de migrar, cualquier modelo elegido se respeta.
+    /// Migra un fichero anterior a `CONFIG_VERSION`:
+    /// - v1 → v2: el modelo NVIDIA vacío o un nemotron antiguo pasa a Qwen, el timeout 90 s
+    ///   pasa a 120 s y 8 o 16 pasos pasan a 25.
+    /// - v2 → v3: el antiguo valor por defecto de Whisper ("turbo", muy lento en CPU) pasa a
+    ///   "small" una sola vez. Después de migrar, cualquier modelo elegido se respeta.
     /// Devuelve `true` si había que migrar.
     pub fn migrate_legacy(&mut self) -> bool {
         if self.config_version >= CONFIG_VERSION {
             return false;
         }
-        let model = self.nvidia_model.trim();
-        if model.is_empty()
-            || NVIDIA_LEGACY_DEFAULTS
-                .iter()
-                .any(|m| model.eq_ignore_ascii_case(m))
-        {
-            self.nvidia_model = NVIDIA_DEFAULT_MODEL.into();
+        if self.config_version < 2 {
+            let model = self.nvidia_model.trim();
+            if model.is_empty()
+                || NVIDIA_LEGACY_DEFAULTS
+                    .iter()
+                    .any(|m| model.eq_ignore_ascii_case(m))
+            {
+                self.nvidia_model = NVIDIA_DEFAULT_MODEL.into();
+            }
+            if self.llm_timeout_secs == 90 {
+                self.llm_timeout_secs = 120;
+            }
+            if self.max_agent_steps == 8 || self.max_agent_steps == 16 {
+                self.max_agent_steps = 25;
+            }
         }
-        if self.llm_timeout_secs == 90 {
-            self.llm_timeout_secs = 120;
-        }
-        if self.max_agent_steps == 8 || self.max_agent_steps == 16 {
-            self.max_agent_steps = 25;
+        if self.config_version < 3 && self.whisper_model.trim().eq_ignore_ascii_case("turbo") {
+            self.whisper_model = "small".into();
         }
         self.config_version = CONFIG_VERSION;
         true
@@ -385,9 +392,9 @@ impl Config {
         }
         self.vad_threshold = self.vad_threshold.clamp(0.001, 0.5);
         self.whisper_model = self.whisper_model.trim().to_lowercase();
-        // El antiguo valor por defecto ("tiny") transcribe muy mal; se migra a "turbo".
+        // Cualquier valor desconocido (o el antiguo "tiny", que transcribe muy mal) pasa a "small".
         if !matches!(self.whisper_model.as_str(), "turbo" | "small" | "base") {
-            self.whisper_model = "turbo".into();
+            self.whisper_model = "small".into();
         }
         self.whisper_language = self.whisper_language.trim().to_lowercase();
         if self.whisper_language.is_empty() {
@@ -592,7 +599,7 @@ mod tests {
     #[test]
     fn new_install_defaults() {
         let c = Config::default();
-        assert_eq!(c.config_version, 2);
+        assert_eq!(c.config_version, 3);
         assert_eq!(c.cloud_provider, "nvidia");
         assert_eq!(c.llm_timeout_secs, 120);
         assert_eq!(c.max_agent_steps, 25);
@@ -877,21 +884,45 @@ mod tests {
     }
 
     #[test]
-    fn whisper_defaults_to_turbo_and_migrates_tiny() {
-        assert_eq!(Config::default().whisper_model, "turbo");
+    fn whisper_defaults_to_small_and_migrates_tiny() {
+        assert_eq!(Config::default().whisper_model, "small");
         let mut c = Config::default();
         c.whisper_model = "  ".into();
         c.normalize_fields();
-        assert_eq!(c.whisper_model, "turbo");
+        assert_eq!(c.whisper_model, "small");
         c.whisper_model = "tiny".into();
         c.normalize_fields();
-        assert_eq!(c.whisper_model, "turbo");
-        c.whisper_model = "small".into();
-        c.normalize_fields();
         assert_eq!(c.whisper_model, "small");
+        c.whisper_model = "turbo".into();
+        c.normalize_fields();
+        assert_eq!(c.whisper_model, "turbo");
+        c.whisper_model = "base".into();
+        c.normalize_fields();
+        assert_eq!(c.whisper_model, "base");
         c.whisper_model = "tiny-fp32".into();
         c.normalize_fields();
-        assert_eq!(c.whisper_model, "turbo");
+        assert_eq!(c.whisper_model, "small");
+    }
+
+    #[test]
+    fn migration_v2_moves_turbo_to_small_once() {
+        let mut c = Config::default();
+        c.config_version = 2;
+        c.whisper_model = "turbo".into();
+        assert!(c.migrate_legacy());
+        assert_eq!(c.whisper_model, "small");
+        assert_eq!(c.config_version, CONFIG_VERSION);
+        // Un valor distinto de turbo en v2 se respeta.
+        let mut b = Config::default();
+        b.config_version = 2;
+        b.whisper_model = "base".into();
+        b.migrate_legacy();
+        assert_eq!(b.whisper_model, "base");
+        // En la versión actual, turbo elegido a propósito se respeta.
+        let mut t = Config::default();
+        t.whisper_model = "turbo".into();
+        assert!(!t.migrate_legacy());
+        assert_eq!(t.whisper_model, "turbo");
     }
 
     #[test]

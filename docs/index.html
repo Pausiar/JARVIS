@@ -39,7 +39,7 @@
       <a class="btn primary" href="https://github.com/Pausiar/JARVIS/releases/latest">Descargar para Windows</a>
       <a class="btn" href="https://github.com/Pausiar/JARVIS">Código en GitHub</a>
     </div>
-    <p class="meta">v1.2.0 · Windows 10/11 · Rust · Licencia MIT</p>
+    <p class="meta">v1.2.1 · Windows 10/11 · Rust · Licencia MIT</p>
   </section>
 
   <section class="wrap features" aria-label="Características">
@@ -76,7 +76,7 @@
   <section class="wrap" id="instalacion">
     <h2>Instalación</h2>
     <ol class="steps">
-      <li>Descarga <code>JARVIS-Setup-1.2.0.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
+      <li>Descarga <code>JARVIS-Setup-1.2.1.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
       <li>El asistente instala J.A.R.V.I.S. para tu usuario en <code>%LOCALAPPDATA%\Programs\JARVIS</code>, sin pedir administrador.</li>
       <li>Crea el acceso directo <strong>JARVIS</strong> en el escritorio y en el menú Inicio.</li>
       <li>Abre JARVIS desde el acceso directo.</li>
@@ -84,7 +84,7 @@
     <p>Se desinstala desde <strong>Configuración → Aplicaciones</strong> o el menú Inicio. Al desinstalar puedes conservar o borrar los datos.</p>
     <ul class="facts">
       <li><strong>Datos:</strong> <code>%LOCALAPPDATA%\JARVIS\data</code> (configuración, memoria, modelos y logs).</li>
-      <li><strong>Primer inicio:</strong> descarga el modelo de voz Whisper <code>turbo</code> (~574 MB) y, al usar la voz neuronal, Supertonic 3 (~404 MB). Solo necesita internet esa primera vez.</li>
+      <li><strong>Primer inicio:</strong> descarga el modelo de voz Whisper <code>small</code> (~190 MB; <code>turbo</code>, ~574 MB, solo si lo eliges en Ajustes) y, al usar la voz neuronal, Supertonic 3 (~404 MB). Solo necesita internet esa primera vez.</li>
       <li><strong>Micrófono:</strong> opcional; sin él puedes escribir las órdenes.</li>
       <li><strong>Requisitos:</strong> Windows 10/11. La voz neuronal va incluida (o puedes elegir las voces de Windows en Ajustes); para OCR, el paquete de idioma español.</li>
     </ul>
@@ -159,7 +159,7 @@
       <li><strong>Hablar:</strong> di «Jarvis, abre Chrome» de una vez, o di «Jarvis» y espera a <em>ESCUCHANDO</em>.</li>
       <li><strong>Push-to-talk:</strong> botón <strong>Hablar</strong> (graba una frase y la envía).</li>
       <li><strong>Detener:</strong> botón <strong>Detener</strong>, atajo <code>Ctrl+Shift+K</code>, doble Esc, mover el ratón durante una automatización, o di «para», «cállate» o «silencio» mientras trabaja o habla.</li>
-      <li><strong>Parada de emergencia:</strong> botón <strong>PARADA</strong>: detiene todo y bloquea las herramientas hasta desbloquearlas.</li>
+      <li><strong>Parada de emergencia:</strong> botón <strong>PARADA</strong> (púlsalo dos veces): detiene todo y bloquea las herramientas. Se reactivan con el botón <strong>Reactivar</strong> o diciendo o escribiendo «reactivar».</li>
       <li><strong>Indicaciones:</strong> si escribes o dices algo mientras trabaja, se añade a la tarea en curso.</li>
       <li><strong>Voz ON/OFF:</strong> activa o silencia las respuestas habladas.</li>
       <li><strong>Ajustes:</strong> botón <strong>Ajustes</strong> en la barra superior. Configura nombre, idioma, atajo global, modo de IA, proveedor y claves API, Ollama, wake word, micrófono, sensibilidad, Whisper, TTS, voz y ventana. Se guarda y se aplica al momento.</li>
@@ -211,12 +211,12 @@
       </table>
     </div>
     <ul class="facts">
-      <li><strong>Detener:</strong> botón, <code>Ctrl+Shift+K</code>, doble Esc, mover el ratón durante una automatización, o decir «para», «cállate» o «silencio». El botón <strong>PARADA</strong> bloquea las herramientas.</li>
+      <li><strong>Detener:</strong> botón, <code>Ctrl+Shift+K</code>, doble Esc, mover el ratón durante una automatización, o decir «para», «cállate» o «silencio». El botón <strong>PARADA</strong> (dos pulsaciones) bloquea las herramientas; se reactivan con <strong>Reactivar</strong> o diciendo «reactivar».</li>
       <li><strong>Auditoría:</strong> cada decisión queda en <code>data/logs/audit-AAAA-MM.jsonl</code>.</li>
       <li><strong>Voz:</strong> «confirmo» aprueba solo acciones de riesgo bajo; las de riesgo alto requieren el botón.</li>
     </ul>
     <p><strong>Lo que no se puede garantizar:</strong> todas estas protecciones son de «mejor esfuerzo»; la detección de compras es heurística y no lee la URL de la barra del navegador; el OCR solo mira el monitor de la ventana que recibe la acción; el modelo puede dejarse influir por contenido de una web. Por eso, <strong>no guardes tarjetas en el navegador</strong> mientras uses JARVIS y <strong>no lo ejecutes como administrador</strong>.</p>
-    <p>Detalle completo: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/SEGURIDAD.md">SEGURIDAD.md</a>. Novedades de la versión y lista de prueba manual: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/NOTAS-1.2.0.md">NOTAS-1.2.0.md</a>. <strong>Esta versión todavía no se ha probado en un PC real con Windows.</strong></p>
+    <p>Detalle completo: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/SEGURIDAD.md">SEGURIDAD.md</a>. Novedades: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/NOTAS-1.2.1.md">NOTAS-1.2.1.md</a> (lista de prueba manual: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/NOTAS-1.2.0.md">NOTAS-1.2.0.md</a>). Los cambios de la 1.2.1 están probados con tests, <code>--doctor</code> y <code>--transcribe</code>; falta la prueba manual de la ventana y el micrófono.</p>
   </section>
 
   <section class="wrap" id="herramientas">
@@ -265,7 +265,7 @@ jarvis --help                # ayuda</code></pre>
           <tr><td><code>wake_word_enabled</code></td><td><code>true</code></td><td>Escucha continua con wake word.</td></tr>
           <tr><td><code>mic_enabled</code></td><td><code>true</code></td><td>Abrir el micrófono al arrancar.</td></tr>
           <tr><td><code>vad_threshold</code></td><td><code>0.02</code></td><td>Sensibilidad del detector de voz.</td></tr>
-          <tr><td><code>whisper_model</code></td><td><code>"turbo"</code></td><td><code>turbo</code> (large-v3-turbo, más preciso), <code>small</code> o <code>base</code> (más ligero y rápido).</td></tr>
+          <tr><td><code>whisper_model</code></td><td><code>"small"</code></td><td><code>small</code> (recomendado, rápido en CPU), <code>turbo</code> (large-v3-turbo, más preciso pero lento) o <code>base</code> (más ligero, menos preciso). El antiguo valor por defecto <code>turbo</code> se migra a <code>small</code> una sola vez.</td></tr>
           <tr><td><code>whisper_language</code></td><td><code>"es"</code></td><td>Idioma de transcripción o <code>"auto"</code>.</td></tr>
           <tr><td><code>tts_enabled</code></td><td><code>true</code></td><td>Respuestas habladas.</td></tr>
           <tr><td><code>tts_engine</code></td><td><code>"neural"</code></td><td>Motor de voz: <code>neural</code> (Supertonic 3 local, más humano) o <code>system</code> (voces de Windows).</td></tr>
@@ -311,7 +311,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1<
           <tr><td>NVIDIA NIM devuelve 401/403</td><td>Revisa que <code>nvidia_api_key</code> empiece por <code>nvapi-</code> y que el modelo exista en build.nvidia.com; cámbialo en <code>nvidia_model</code>.</td></tr>
           <tr><td>NVIDIA NIM no responde o tarda mucho</td><td>Desde v1.2.0 el modelo por defecto es <code>qwen/qwen4-35b-a3b</code> con el razonamiento desactivado. La velocidad depende del servicio de NVIDIA. Sube <code>llm_timeout_secs</code> o prueba otro modelo con <em>tool calling</em> en <code>nvidia_model</code>. Si tenías Nemotron por defecto, se cambió a Qwen una vez; si lo elegiste a propósito, vuelve a seleccionarlo en Ajustes.</td></tr>
           <tr><td>No me oye o se activa solo</td><td>Ajusta <code>vad_threshold</code> (súbelo con ruido, bájalo si hablas bajo) o usa el botón <strong>Hablar</strong>.</td></tr>
-          <tr><td>La voz tarda</td><td>Usa <code>whisper_model: "small"</code> (~3 s por orden). <code>turbo</code> (por defecto) es el más preciso pero tarda unos 8 s.</td></tr>
+          <tr><td>La voz tarda</td><td>El modelo por defecto es <code>small</code> (~1 s por orden en CPU, frente a ~6–8 s con <code>turbo</code>). Si aún tarda, prueba <code>whisper_model: "base"</code> o afina <code>vad_threshold</code>.</td></tr>
           <tr><td>La voz neuronal no suena</td><td>Comprueba la descarga en <code>data\models\supertonic3</code> y el altavoz; si falla, JARVIS usa las voces de Windows. Puedes forzarlas con <code>tts_engine: "system"</code>.</td></tr>
           <tr><td>OCR devuelve error de idioma</td><td>Instala el paquete de idioma español en Windows (Hora e idioma → Idioma y región → Agregar idioma).</td></tr>
           <tr><td>Diagnóstico y logs</td><td>Ejecuta <code>jarvis --doctor</code>. Logs en <code>%LOCALAPPDATA%\JARVIS\data\logs\jarvis.log</code> (desarrollo: <code>data\logs\jarvis.log</code>).</td></tr>

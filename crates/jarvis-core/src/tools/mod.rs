@@ -341,7 +341,7 @@ impl ToolRegistry {
 
 fn stopped_message(ctl: &TurnControl) -> String {
     if ctl.locked.load(Ordering::SeqCst) {
-        "Las herramientas están bloqueadas porque el usuario ha tomado el control.".into()
+        "Las herramientas están bloqueadas por la parada de emergencia. Pulse «Reactivar» o diga «reactivar».".into()
     } else {
         "El usuario ha detenido la tarea.".into()
     }

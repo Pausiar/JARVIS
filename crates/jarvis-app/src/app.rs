@@ -122,6 +122,8 @@ pub struct JarvisApp {
     show_settings: bool,
     settings_draft: Option<Config>,
     ptt: bool,
+    /// Hasta cuándo vale la primera pulsación de PARADA (hay que pulsar dos veces).
+    panic_armed_until: Option<Instant>,
     smoothed_level: f32,
 
     sys: Option<System>,
@@ -219,6 +221,7 @@ impl JarvisApp {
             show_settings: false,
             settings_draft: None,
             ptt: false,
+            panic_armed_until: None,
             smoothed_level: 0.0,
             sys,
             disks,
@@ -667,7 +670,7 @@ impl JarvisApp {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(
-                                        "Parada de emergencia: herramientas bloqueadas.",
+                                        "Parada de emergencia: herramientas bloqueadas. Pulse «Reactivar» o diga «reactivar».",
                                     )
                                     .size(13.0)
                                     .strong()
@@ -827,13 +830,32 @@ impl JarvisApp {
                                     action = Action::Interrupt;
                                 }
 
-                                if pill(ui, "PARADA", 96.0, DANGER, Some(Stroke::new(1.0, DANGER)))
-                                    .on_hover_text(
-                                        "Parada de emergencia: detiene todo y bloquea las herramientas.",
-                                    )
-                                    .clicked()
+                                // Parada de emergencia: dos pulsaciones para no bloquear
+                                // las herramientas por un clic accidental.
+                                let panic_armed = self
+                                    .panic_armed_until
+                                    .is_some_and(|until| Instant::now() < until);
+                                if pill(
+                                    ui,
+                                    if panic_armed { "¿PARADA?" } else { "PARADA" },
+                                    96.0,
+                                    DANGER,
+                                    Some(Stroke::new(1.0, DANGER)),
+                                )
+                                .on_hover_text(if panic_armed {
+                                    "Pulse otra vez para detener todo y bloquear las herramientas."
+                                } else {
+                                    "Parada de emergencia (pulse dos veces): detiene todo y bloquea las herramientas hasta reactivarlas."
+                                })
+                                .clicked()
                                 {
-                                    action = Action::Panic;
+                                    if panic_armed {
+                                        self.panic_armed_until = None;
+                                        action = Action::Panic;
+                                    } else {
+                                        self.panic_armed_until =
+                                            Some(Instant::now() + Duration::from_secs(4));
+                                    }
                                 }
 
                                 let tts_on = self.tts_enabled.load(Ordering::Relaxed);
@@ -1366,24 +1388,24 @@ impl JarvisApp {
                                 ui.end_row();
 
                                 ui.label("Modelo de voz (Whisper)");
-                                egui::ComboBox::from_id_salt("cfg_whisper_model")
-                                    .selected_text(whisper_model_label(&draft.whisper_model))
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut draft.whisper_model,
-                                            "turbo".to_string(),
-                                            "turbo — recomendado (~574 MB)",
-                                        );
-                                        ui.selectable_value(
-                                            &mut draft.whisper_model,
-                                            "small".to_string(),
-                                            "small — preciso (~190 MB)",
-                                        );
-                                        ui.selectable_value(
-                                            &mut draft.whisper_model,
-                                            "base".to_string(),
-                                            "base — ligero (~60 MB)",
-                                        );
+                                                                        egui::ComboBox::from_id_salt("cfg_whisper_model")
+                                            .selected_text(whisper_model_label(&draft.whisper_model))
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut draft.whisper_model,
+                                                    "small".to_string(),
+                                                    "small — recomendado, rápido (~190 MB)",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut draft.whisper_model,
+                                                    "turbo".to_string(),
+                                                    "turbo — más preciso, lento (~574 MB)",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut draft.whisper_model,
+                                                    "base".to_string(),
+                                                    "base — muy rápido, menos preciso (~60 MB)",
+                                                );
                                     });
                                 ui.end_row();
 
@@ -1680,9 +1702,9 @@ fn neural_voice_label(code: &str) -> &'static str {
 
 fn whisper_model_label(model: &str) -> &'static str {
     match model {
-        "base" => "base — ligero (~60 MB)",
-        "small" => "small — preciso (~190 MB)",
-        _ => "turbo — recomendado (~574 MB)",
+        "base" => "base — muy rápido, menos preciso (~60 MB)",
+        "small" => "small — recomendado, rápido (~190 MB)",
+        _ => "turbo — más preciso, lento (~574 MB)",
     }
 }
 

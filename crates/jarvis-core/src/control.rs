@@ -17,7 +17,7 @@ pub struct TurnControl {
     pub turn: u64,
     /// El usuario ha pedido parar.
     pub cancel: Arc<AtomicBool>,
-    /// Las herramientas están bloqueadas (p. ej. el usuario ha tomado el control).
+    /// Las herramientas están bloqueadas por la parada de emergencia (PARADA).
     pub locked: Arc<AtomicBool>,
     /// El agente está moviendo el ratón o el teclado.
     pub gui_active: Arc<AtomicBool>,
