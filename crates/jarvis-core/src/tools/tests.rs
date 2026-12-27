@@ -37,6 +37,12 @@ impl Env for FakeEnv {
     fn screen_text(&self, _hwnd: Option<isize>) -> ScreenCtx {
         ScreenCtx::Text("hola".into())
     }
+    fn locate_element(&self, id: u64) -> Result<ClickTarget, String> {
+        match id {
+            1 => self.locate_text("Pegar"),
+            _ => Err("no existe".into()),
+        }
+    }
     fn locate_text(&self, query: &str) -> Result<ClickTarget, String> {
         Ok(ClickTarget {
             label: query.into(),
@@ -323,9 +329,18 @@ fn unc_paths_never_touch_the_network() {
         r"\\?\UNC\evil\share\x",
     ] {
         let facts = platform::path_facts(p, &dirs);
-        assert!(!facts.exists && facts.real.is_none() && !facts.is_dir, "{p}");
-        assert!(files::file_read(&dirs, p, 0).unwrap_err().contains("red"), "{p}");
-        assert!(files::file_list(&dirs, p).unwrap_err().contains("red"), "{p}");
+        assert!(
+            !facts.exists && facts.real.is_none() && !facts.is_dir,
+            "{p}"
+        );
+        assert!(
+            files::file_read(&dirs, p, 0).unwrap_err().contains("red"),
+            "{p}"
+        );
+        assert!(
+            files::file_list(&dirs, p).unwrap_err().contains("red"),
+            "{p}"
+        );
         assert!(files::move_destination(&dirs, "a.txt", p).is_err(), "{p}");
         let (_, r) = setup();
         assert!(blocked(&check(&r, "file_read", json!({"path": p}))), "{p}");
@@ -341,6 +356,31 @@ fn enter_prompt_names_the_focused_control() {
     w.focused_value = Some("valor".into());
     *state.window.lock().unwrap() = w;
     let c = check(&r, "press_key", json!({"keys": "enter"}));
-    assert!(c.detail.contains("Control enfocado: informe.docx"), "{}", c.detail);
+    assert!(
+        c.detail.contains("Control enfocado: informe.docx"),
+        "{}",
+        c.detail
+    );
     assert!(c.detail.contains("Valor del control: valor"));
+}
+
+#[test]
+fn click_element_goes_through_the_click_rules() {
+    let state = Arc::new(State::default());
+    *state.window.lock().unwrap() = window("notepad.exe", "Notas", 1);
+    *state.clipboard.lock().unwrap() = "4111 1111 1111 1111".into();
+    let r = registry(&state, temp_dir("element"));
+    let check = |args| r.check("click_element", &args, &Taint::default(), Origin::Agent);
+    // El id 1 es un botón «Pegar»: se revisa lo que se va a pegar.
+    let pasted = check(json!({"id": 1}));
+    assert_eq!(
+        guard::rule_of(&pasted.decision),
+        "tarjeta",
+        "{:?}",
+        pasted.decision
+    );
+    assert_eq!(
+        guard::rule_of(&check(json!({"id": 9})).decision),
+        guard::UNAVAILABLE
+    );
 }

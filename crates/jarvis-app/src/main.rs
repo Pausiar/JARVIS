@@ -8,6 +8,7 @@
 
 mod app;
 mod backend;
+mod ghost;
 
 use backend::{start_backend, Command};
 use jarvis_core::config::{Config, Paths};

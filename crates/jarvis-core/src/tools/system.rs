@@ -1,10 +1,10 @@
 //! Herramientas de control del sistema: apps, ventanas, volumen, teclado,
 //! ratón, portapapeles, capturas, OCR y métricas.
 
+use super::ocr::OcrLine;
 use super::platform;
 use crate::config::Paths;
 use crate::text::{normalize, truncate_chars};
-use super::ocr::OcrLine;
 use jarvis_safety::{ClickTarget, KnownDirs};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -96,7 +96,9 @@ fn shell_open(target: &str) -> Result<(), String> {
     if code > 32 {
         Ok(())
     } else {
-        Err(format!("Windows no pudo iniciar '{target}' (código {code})"))
+        Err(format!(
+            "Windows no pudo iniciar '{target}' (código {code})"
+        ))
     }
 }
 
@@ -272,8 +274,8 @@ fn find_exe_in(roots: &[PathBuf], key: &str) -> Option<PathBuf> {
                 continue;
             };
             let dn = normalize(dir_name);
-            let relevant = !dn.is_empty()
-                && (dn.contains(key) || (dn.len() >= 3 && key.starts_with(&dn)));
+            let relevant =
+                !dn.is_empty() && (dn.contains(key) || (dn.len() >= 3 && key.starts_with(&dn)));
             if !relevant {
                 continue;
             }
@@ -336,8 +338,8 @@ fn find_start_app_id(key: &str) -> Option<(String, String)> {
         "-Command",
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress",
     ]);
-    let out = super::shell::run_with_timeout(cmd, std::time::Duration::from_secs(10), &|| false)
-        .ok()?;
+    let out =
+        super::shell::run_with_timeout(cmd, std::time::Duration::from_secs(10), &|| false).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -369,10 +371,7 @@ fn find_start_app_id(key: &str) -> Option<(String, String)> {
         } else {
             continue;
         };
-        if best
-            .as_ref()
-            .is_none_or(|b| (rank, s.len()) < (b.0, b.1))
-        {
+        if best.as_ref().is_none_or(|b| (rank, s.len()) < (b.0, b.1)) {
             best = Some((rank, s.len(), name.to_string(), id.to_string()));
         }
     }
@@ -504,10 +503,7 @@ pub(crate) fn resolve_app(name: &str) -> Result<AppTarget, String> {
         return Err("Nombre de aplicación vacío".into());
     }
     let key = normalize(query);
-    let alias = APP_ALIASES
-        .iter()
-        .find(|(k, _)| *k == key)
-        .map(|(_, v)| *v);
+    let alias = APP_ALIASES.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
 
     if let Some(uri) = alias.filter(|a| a.ends_with(':')) {
         return Ok(AppTarget {
@@ -556,7 +552,10 @@ pub(crate) fn resolve_app(name: &str) -> Result<AppTarget, String> {
 
 fn platform_real(path: &Path) -> PathBuf {
     let facts = platform::path_facts(&path.display().to_string(), &KnownDirs::default());
-    facts.real.map(PathBuf::from).unwrap_or_else(|| path.to_path_buf())
+    facts
+        .real
+        .map(PathBuf::from)
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Abre la aplicación y espera hasta 5 s a que aparezca una ventana.
@@ -746,7 +745,15 @@ pub(crate) fn type_text(text: &str, stop: &dyn Fn() -> bool) -> Result<String, S
             ));
         }
         let (result, n) = match &piece {
-            Piece::Text(t) => (e.text(t), t.chars().count()),
+            // De uno en uno: el Bloc de notas de Windows 11 repite el último
+            // carácter si le llega el bloque entero de golpe.
+            Piece::Text(t) => (
+                t.chars().try_for_each(|c| {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                    e.text(c.encode_utf8(&mut [0; 4]))
+                }),
+                t.chars().count(),
+            ),
             Piece::Enter => (e.key(Key::Return, Direction::Click), 1),
             Piece::Tab => (e.key(Key::Tab, Direction::Click), 1),
         };
@@ -814,10 +821,7 @@ pub(crate) fn press_keys(combo: &str) -> Result<String, String> {
     if parts.is_empty() {
         return Err("Indica al menos una tecla".into());
     }
-    let keys: Vec<enigo::Key> = parts
-        .iter()
-        .map(|p| map_key(p))
-        .collect::<Result<_, _>>()?;
+    let keys: Vec<enigo::Key> = parts.iter().map(|p| map_key(p)).collect::<Result<_, _>>()?;
     input_window()?;
     let mut e = new_enigo()?;
     let (mods, last) = keys.split_at(keys.len() - 1);
@@ -892,10 +896,7 @@ pub(crate) fn volume(action: &str, value: Option<i64>) -> Result<String, String>
         let current = endpoint
             .GetMasterVolumeLevelScalar()
             .map_err(|e| format!("No se pudo leer el volumen: {e}"))?;
-        let muted = endpoint
-            .GetMute()
-            .map(|b| b.as_bool())
-            .unwrap_or(false);
+        let muted = endpoint.GetMute().map(|b| b.as_bool()).unwrap_or(false);
         let set_level = |level: f32| {
             endpoint
                 .SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null())
@@ -960,7 +961,8 @@ pub(crate) fn volume(_action: &str, _value: Option<i64>) -> Result<String, Strin
 // ─────────────────────────────────────────────────────────────────────
 
 pub(crate) fn clipboard_read() -> Result<String, String> {
-    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Portapapeles no disponible: {e}"))?;
+    let mut cb =
+        arboard::Clipboard::new().map_err(|e| format!("Portapapeles no disponible: {e}"))?;
     match cb.get_text() {
         Ok(text) if !text.trim().is_empty() => Ok(truncate_chars(&text, 8000)),
         Ok(_) => Ok("El portapapeles está vacío.".into()),
@@ -969,10 +971,14 @@ pub(crate) fn clipboard_read() -> Result<String, String> {
 }
 
 pub(crate) fn clipboard_write(text: &str) -> Result<String, String> {
-    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Portapapeles no disponible: {e}"))?;
+    let mut cb =
+        arboard::Clipboard::new().map_err(|e| format!("Portapapeles no disponible: {e}"))?;
     cb.set_text(text.to_string())
         .map_err(|e| format!("No se pudo copiar: {e}"))?;
-    Ok(format!("Copiado al portapapeles ({} caracteres).", text.chars().count()))
+    Ok(format!(
+        "Copiado al portapapeles ({} caracteres).",
+        text.chars().count()
+    ))
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -980,7 +986,8 @@ pub(crate) fn clipboard_write(text: &str) -> Result<String, String> {
 // ─────────────────────────────────────────────────────────────────────
 
 fn primary_monitor() -> Result<xcap::Monitor, String> {
-    let monitors = xcap::Monitor::all().map_err(|e| format!("No se pudo enumerar monitores: {e}"))?;
+    let monitors =
+        xcap::Monitor::all().map_err(|e| format!("No se pudo enumerar monitores: {e}"))?;
     let primary = monitors.iter().find(|m| m.is_primary().unwrap_or(false));
     primary
         .or_else(|| monitors.first())
@@ -1037,7 +1044,8 @@ impl Drop for OcrShot {
 /// Monitor en el que está el centro de la ventana.
 fn window_monitor(hwnd: isize) -> Result<xcap::Monitor, String> {
     let (x, y) = platform::window_center(hwnd).ok_or("No sé dónde está la ventana")?;
-    xcap::Monitor::from_point(x, y).map_err(|e| format!("La ventana no está en ningún monitor: {e}"))
+    xcap::Monitor::from_point(x, y)
+        .map_err(|e| format!("La ventana no está en ningún monitor: {e}"))
 }
 
 /// Líneas reconocidas en un monitor y el origen de este.
@@ -1197,7 +1205,11 @@ fn best_match(lines: &[OcrLine], query: &str) -> Option<TextMatch> {
 }
 
 /// Localiza un texto en pantalla sin hacer clic.
-pub(crate) fn locate_text(paths: &Paths, language: &str, query: &str) -> Result<ClickTarget, String> {
+pub(crate) fn locate_text(
+    paths: &Paths,
+    language: &str,
+    query: &str,
+) -> Result<ClickTarget, String> {
     if query.trim().is_empty() {
         return Err("Texto de búsqueda vacío".into());
     }
@@ -1228,6 +1240,57 @@ pub(crate) fn locate_text(paths: &Paths, language: &str, query: &str) -> Result<
     })
 }
 
+/// Última tabla de controles: ventana y elementos.
+static SNAPSHOT: std::sync::Mutex<Option<(Option<isize>, Vec<platform::UiElement>)>> =
+    std::sync::Mutex::new(None);
+/// Los ids no se reutilizan: un #N viejo falla en vez de pulsar otra cosa.
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Tabla numerada de los controles de la ventana activa.
+pub(crate) fn ui_snapshot() -> Result<String, String> {
+    let window = input_window()?;
+    let mut elements = platform::ui_elements(window.unwrap_or_default())?;
+    for e in &mut elements {
+        e.id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let table = elements
+        .iter()
+        .map(|e| {
+            let name = truncate_chars(&e.name.replace(['\n', '\r'], " "), 50);
+            format!("#{} {} «{name}» ({},{})", e.id, e.kind, e.x, e.y)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    *SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()) = Some((window, elements));
+    if table.is_empty() {
+        return Err("Esta ventana no expone controles; usa click_text o read_screen.".into());
+    }
+    Ok(table)
+}
+
+/// Objetivo de un clic por id, si el control sigue donde estaba.
+pub(crate) fn locate_element(id: u64) -> Result<ClickTarget, String> {
+    let gone = || format!("El elemento #{id} ya no está; usa ui_snapshot otra vez.");
+    let (window, element) = SNAPSHOT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|(w, list)| list.iter().find(|e| e.id == id).map(|e| (*w, e.clone())))
+        .ok_or_else(gone)?;
+    if input_window()? != window
+        || !platform::element_matches_at(element.x, element.y, &element.name)
+    {
+        return Err(gone());
+    }
+    Ok(ClickTarget {
+        label: element.name,
+        x: element.x,
+        y: element.y,
+        window: platform::window_at(element.x, element.y),
+        element: platform::element_name_at(element.x, element.y),
+    })
+}
+
 /// Hace clic si en ese punto sigue estando la misma ventana ajena.
 pub(crate) fn click_at(target: &ClickTarget) -> Result<String, String> {
     use enigo::{Button, Coordinate, Direction, Mouse};
@@ -1235,8 +1298,8 @@ pub(crate) fn click_at(target: &ClickTarget) -> Result<String, String> {
         .window
         .as_ref()
         .ok_or("No se sabe qué ventana recibiría el clic")?;
-    let now = platform::window_at(target.x, target.y)
-        .ok_or("No hay ninguna ventana en ese punto")?;
+    let now =
+        platform::window_at(target.x, target.y).ok_or("No hay ninguna ventana en ese punto")?;
     if now.is_self {
         return Err("Ese punto lo tapa la ventana de JARVIS; muévela o minimízala.".into());
     }
@@ -1359,7 +1422,10 @@ mod tests {
         std::fs::write(&opera, b"x").unwrap();
 
         let roots = vec![dir.clone()];
-        assert_eq!(find_start_menu_app(&roots, "discord"), Some(discord.clone()));
+        assert_eq!(
+            find_start_menu_app(&roots, "discord"),
+            Some(discord.clone())
+        );
         assert_eq!(find_start_menu_app(&roots, "opera gx"), Some(opera.clone()));
         assert_eq!(find_start_menu_app(&roots, "inventada"), None);
         let _ = std::fs::remove_dir_all(&dir);

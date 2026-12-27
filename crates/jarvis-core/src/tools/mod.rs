@@ -283,7 +283,14 @@ impl ToolRegistry {
             .ok_or_else(|| format!("Herramienta desconocida '{}'", p.tool))?;
         let log = |result: String, ms: u64| {
             self.log(
-                ctl, p.origin, &p.tool, &p.args, &p.decision, p.approver, result, ms,
+                ctl,
+                p.origin,
+                &p.tool,
+                &p.args,
+                &p.decision,
+                p.approver,
+                result,
+                ms,
             )
         };
         if ctl.stopped() {
@@ -361,10 +368,7 @@ fn p(ty: &str, description: &str) -> Value {
 
 /// Construye el registro con todas las herramientas disponibles.
 pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolRegistry {
-    let mut r = ToolRegistry::with_guard(
-        Guard::new(cfg, paths),
-        AuditLog::new(paths.logs.clone()),
-    );
+    let mut r = ToolRegistry::with_guard(Guard::new(cfg, paths), AuditLog::new(paths.logs.clone()));
     let dirs = Arc::new(platform::known_dirs(paths));
     let backups = Arc::new(paths.data.join("backups"));
     let paths = Arc::new(paths.clone());
@@ -383,7 +387,10 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     r.register(
         "open_url",
         "Abre una URL en el navegador por defecto.",
-        object(json!({"url": p("string", "Dirección web (http/https)")}), &["url"]),
+        object(
+            json!({"url": p("string", "Dirección web (http/https)")}),
+            &["url"],
+        ),
         |args, _| {
             let url = system::arg_str(&args, "url")?;
             web::open_url(&url)
@@ -421,7 +428,10 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     r.register(
         "focus_window",
         "Trae al primer plano la ventana cuyo título coincida con el texto indicado.",
-        object(json!({"title": p("string", "Título o parte del título de la ventana")}), &["title"]),
+        object(
+            json!({"title": p("string", "Título o parte del título de la ventana")}),
+            &["title"],
+        ),
         |args, _| {
             let title = system::arg_str(&args, "title")?;
             system::focus_window(&title)
@@ -487,6 +497,23 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
         },
     );
 
+    r.register(
+        "ui_snapshot",
+        "Lista numerada de los controles (botones, enlaces, campos, menús) de la ventana activa, para pulsarlos con click_element.",
+        object(json!({}), &[]),
+        |_, _| system::ui_snapshot(),
+    );
+
+    r.register(
+        "click_element",
+        "Hace clic en un control por su número de ui_snapshot.",
+        object(
+            json!({"id": p("integer", "Número del control, sin la almohadilla")}),
+            &["id"],
+        ),
+        |_args, ctx| system::click_at(ctx.click.ok_or("No se ha localizado dónde hacer clic")?),
+    );
+
     // ── Audio y multimedia ──────────────────────────────────────────
     r.register(
         "volume",
@@ -539,12 +566,18 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     r.register(
         "screenshot",
         "Hace una captura de pantalla del monitor principal y la guarda en disco.",
-        object(json!({"path": p("string", "Ruta opcional de guardado (.png)")}), &[]),
+        object(
+            json!({"path": p("string", "Ruta opcional de guardado (.png)")}),
+            &[],
+        ),
         {
             let paths = paths.clone();
             let dirs = dirs.clone();
             move |args, _| {
-                let custom = args.get("path").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let custom = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
                 system::screenshot(&paths, &dirs, custom.as_deref())
             }
         },
@@ -648,7 +681,10 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     r.register(
         "file_list",
         "Lista el contenido de una carpeta.",
-        object(json!({"path": p("string", "Ruta de la carpeta")}), &["path"]),
+        object(
+            json!({"path": p("string", "Ruta de la carpeta")}),
+            &["path"],
+        ),
         {
             let dirs = dirs.clone();
             move |args, _| {
@@ -678,7 +714,10 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     r.register(
         "open_path",
         "Abre un archivo o carpeta con la aplicación predeterminada de Windows.",
-        object(json!({"path": p("string", "Ruta de archivo o carpeta")}), &["path"]),
+        object(
+            json!({"path": p("string", "Ruta de archivo o carpeta")}),
+            &["path"],
+        ),
         {
             let dirs = dirs.clone();
             move |args, _| {
@@ -692,7 +731,10 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     r.register(
         "remember",
         "Guarda un hecho o preferencia del usuario en la memoria a largo plazo.",
-        object(json!({"content": p("string", "Hecho a recordar, en tercera persona y breve")}), &["content"]),
+        object(
+            json!({"content": p("string", "Hecho a recordar, en tercera persona y breve")}),
+            &["content"],
+        ),
         {
             let memory = memory.clone();
             move |args, _| {
@@ -705,11 +747,18 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     r.register(
         "recall",
         "Busca en la memoria a largo plazo hechos sobre el usuario.",
-        object(json!({"query": p("string", "Palabras clave a buscar; vacío para listar todo")}), &["query"]),
+        object(
+            json!({"query": p("string", "Palabras clave a buscar; vacío para listar todo")}),
+            &["query"],
+        ),
         {
             let memory = memory.clone();
             move |args, _| {
-                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let query = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 memory_tools::recall(&memory, &query)
             }
         },
@@ -718,7 +767,10 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
     r.register(
         "forget",
         "Olvida hechos de la memoria que coincidan con la consulta.",
-        object(json!({"query": p("string", "Palabras clave del hecho a olvidar")}), &["query"]),
+        object(
+            json!({"query": p("string", "Palabras clave del hecho a olvidar")}),
+            &["query"],
+        ),
         {
             let memory = memory.clone();
             move |args, _| {

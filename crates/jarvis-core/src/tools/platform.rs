@@ -163,7 +163,13 @@ pub fn known_dirs(paths: &Paths) -> KnownDirs {
             env.insert(name.to_string(), v);
         }
     }
-    for name in ["SystemDrive", "HOMEDRIVE", "HOMEPATH", "COMPUTERNAME", "USERNAME"] {
+    for name in [
+        "SystemDrive",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "COMPUTERNAME",
+        "USERNAME",
+    ] {
         if let Ok(v) = std::env::var(name) {
             env.insert(name.to_string(), v);
         }
@@ -188,9 +194,7 @@ pub fn known_dirs(paths: &Paths) -> KnownDirs {
     let jarvis_install = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(canonical_string))
-        .filter(|d| {
-            *d != home && !known_folders.contains(d) && Path::new(d).parent().is_some()
-        });
+        .filter(|d| *d != home && !known_folders.contains(d) && Path::new(d).parent().is_some());
 
     KnownDirs {
         users_root: Path::new(&home)
@@ -243,10 +247,17 @@ fn user_folders(home: &str) -> (String, Vec<String>) {
 
 #[cfg(not(windows))]
 fn user_folders(home: &str) -> (String, Vec<String>) {
-    let folders: Vec<String> = ["Documents", "Desktop", "Downloads", "Pictures", "Music", "Videos"]
-        .iter()
-        .map(|n| Path::new(home).join(n).display().to_string())
-        .collect();
+    let folders: Vec<String> = [
+        "Documents",
+        "Desktop",
+        "Downloads",
+        "Pictures",
+        "Music",
+        "Videos",
+    ]
+    .iter()
+    .map(|n| Path::new(home).join(n).display().to_string())
+    .collect();
     (folders[0].clone(), folders)
 }
 
@@ -262,6 +273,42 @@ pub fn foreground() -> Option<WindowCtx> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// Control pulsable de una ventana. Nunca guarda su contenido.
+#[derive(Clone, Debug)]
+pub struct UiElement {
+    pub id: u64,
+    pub name: String,
+    pub kind: &'static str,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Controles visibles y con nombre de una ventana (UI Automation).
+pub fn ui_elements(hwnd: isize) -> Result<Vec<UiElement>, String> {
+    #[cfg(windows)]
+    {
+        win::ui_elements(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        Err("Solo disponible en Windows".into())
+    }
+}
+
+/// ¿Sigue en ese punto el control con ese nombre (o uno que lo contiene)?
+pub fn element_matches_at(x: i32, y: i32, name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        win::element_matches_at(x, y, name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, name);
+        false
     }
 }
 
@@ -350,6 +397,27 @@ pub fn exclude_own_windows_from_capture() {
     win::exclude_own_windows_from_capture();
 }
 
+/// Posición del puntero real, en píxeles físicos.
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    {
+        win::cursor_pos()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Centra en ese punto la ventana propia con ese título, sin darle el foco,
+/// encima de todo y fuera de las capturas.
+pub fn place_overlay(title: &str, x: i32, y: i32) {
+    #[cfg(windows)]
+    win::place_overlay(title, x, y);
+    #[cfg(not(windows))]
+    let _ = (title, x, y);
+}
+
 #[cfg(windows)]
 pub(crate) use win::top_windows;
 
@@ -359,7 +427,11 @@ mod win {
     use std::time::{Duration, Instant};
     use windows::core::{BOOL, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
-    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR,
+        DWMWA_CLOAKED, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND,
+    };
     use windows::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
     };
@@ -371,16 +443,23 @@ mod win {
         QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_DocumentControlTypeId,
-        UIA_EditControlTypeId, UIA_ValuePatternId,
+        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, TreeScope_Descendants,
+        UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
+        UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+        UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_IsEnabledPropertyId,
+        UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_ListItemControlTypeId,
+        UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_RadioButtonControlTypeId,
+        UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+        UIA_CONTROLTYPE_ID,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow,
-        GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-        WindowFromPoint, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+        BringWindowToTop, EnumWindows, GetAncestor, GetClassNameW, GetCursorPos,
+        GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
+        SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow, WindowFromPoint,
+        GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, WDA_EXCLUDEFROMCAPTURE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
 
     fn handle(hwnd: isize) -> HWND {
@@ -477,7 +556,12 @@ mod win {
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     .and_then(|p| p.CurrentValue())
                     .ok()
-                    .map(|v| String::from_utf16_lossy(&v).chars().take(MAX_VALUE).collect());
+                    .map(|v| {
+                        String::from_utf16_lossy(&v)
+                            .chars()
+                            .take(MAX_VALUE)
+                            .collect()
+                    });
             }
         }
     }
@@ -490,10 +574,127 @@ mod win {
         }
     }
 
+    const MAX_ELEMENTS: usize = 90;
+
+    #[allow(non_upper_case_globals)]
+    fn kind_of(t: UIA_CONTROLTYPE_ID) -> Option<&'static str> {
+        Some(match t {
+            UIA_ButtonControlTypeId => "botón",
+            UIA_HyperlinkControlTypeId => "enlace",
+            UIA_EditControlTypeId => "campo",
+            UIA_CheckBoxControlTypeId => "casilla",
+            UIA_RadioButtonControlTypeId => "opción",
+            UIA_ComboBoxControlTypeId => "desplegable",
+            UIA_ListItemControlTypeId => "elemento",
+            UIA_MenuItemControlTypeId => "menú",
+            UIA_TabItemControlTypeId => "pestaña",
+            UIA_TreeItemControlTypeId => "nodo",
+            UIA_DocumentControlTypeId => "documento",
+            _ => return None,
+        })
+    }
+
+    pub fn ui_elements(hwnd: isize) -> Result<Vec<super::UiElement>, String> {
+        let err = |e: windows::core::Error| format!("No se pudo leer la interfaz: {e}");
+        let automation = automation().ok_or("UI Automation no está disponible")?;
+        for attempt in 0..2 {
+            let mut out = Vec::new();
+            unsafe {
+                let root = automation.ElementFromHandle(handle(hwnd)).map_err(err)?;
+                let cache = automation.CreateCacheRequest().map_err(err)?;
+                for property in [
+                    UIA_NamePropertyId,
+                    UIA_ControlTypePropertyId,
+                    UIA_BoundingRectanglePropertyId,
+                    UIA_IsEnabledPropertyId,
+                    UIA_IsOffscreenPropertyId,
+                    UIA_IsPasswordPropertyId,
+                ] {
+                    cache.AddProperty(property).map_err(err)?;
+                }
+                let condition = automation.ControlViewCondition().map_err(err)?;
+                let all = root
+                    .FindAllBuildCache(TreeScope_Descendants, &condition, &cache)
+                    .map_err(err)?;
+                for i in 0..all.Length().map_err(err)? {
+                    if out.len() >= MAX_ELEMENTS {
+                        break;
+                    }
+                    let Ok(e) = all.GetElement(i) else { continue };
+                    if !e.CachedIsEnabled().is_ok_and(|b| b.as_bool())
+                        || e.CachedIsOffscreen().is_ok_and(|b| b.as_bool())
+                    {
+                        continue;
+                    }
+                    let Some(kind) = e.CachedControlType().ok().and_then(kind_of) else {
+                        continue;
+                    };
+                    let Ok(r) = e.CachedBoundingRectangle() else {
+                        continue;
+                    };
+                    if r.right <= r.left || r.bottom <= r.top {
+                        continue;
+                    }
+                    let password = e.CachedIsPassword().is_ok_and(|b| b.as_bool());
+                    let name = if password {
+                        "campo de contraseña".to_string()
+                    } else {
+                        e.CachedName()
+                            .map(|n| String::from_utf16_lossy(&n))
+                            .unwrap_or_default()
+                    };
+                    if name.trim().is_empty() {
+                        continue;
+                    }
+                    out.push(super::UiElement {
+                        id: 0,
+                        name,
+                        kind,
+                        x: r.left + (r.right - r.left) / 2,
+                        y: r.top + (r.bottom - r.top) / 2,
+                    });
+                }
+            }
+            // Chromium activa la accesibilidad al primer acceso: un segundo intento.
+            if !out.is_empty() || attempt == 1 {
+                return Ok(out);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        Ok(Vec::new())
+    }
+
+    pub fn element_matches_at(x: i32, y: i32, name: &str) -> bool {
+        let want = crate::text::normalize(name);
+        unsafe {
+            let Some(automation) = automation() else {
+                return false;
+            };
+            let Ok(walker) = automation.ControlViewWalker() else {
+                return false;
+            };
+            let mut element = automation.ElementFromPoint(POINT { x, y }).ok();
+            // El punto suele caer en un hijo (texto, icono) del control.
+            for _ in 0..5 {
+                let Some(e) = element else { break };
+                if e.CurrentName()
+                    .is_ok_and(|n| crate::text::normalize(&String::from_utf16_lossy(&n)) == want)
+                {
+                    return true;
+                }
+                element = walker.GetParentElement(&e).ok();
+            }
+        }
+        false
+    }
+
     pub fn window_center(hwnd: isize) -> Option<(i32, i32)> {
         let mut r = RECT::default();
         unsafe { GetWindowRect(handle(hwnd), &mut r).ok()? };
-        Some((r.left + (r.right - r.left) / 2, r.top + (r.bottom - r.top) / 2))
+        Some((
+            r.left + (r.right - r.left) / 2,
+            r.top + (r.bottom - r.top) / 2,
+        ))
     }
 
     pub fn foreground() -> Option<WindowCtx> {
@@ -532,10 +733,7 @@ mod win {
     fn all_windows() -> Vec<HWND> {
         let mut list: Vec<HWND> = Vec::new();
         unsafe {
-            let _ = EnumWindows(
-                Some(collect),
-                LPARAM(&mut list as *mut Vec<HWND> as isize),
-            );
+            let _ = EnumWindows(Some(collect), LPARAM(&mut list as *mut Vec<HWND> as isize));
         }
         list
     }
@@ -671,6 +869,53 @@ mod win {
             let elevated = token_elevated(h);
             let _ = CloseHandle(h);
             elevated != Some(false)
+        }
+    }
+
+    pub fn cursor_pos() -> Option<(i32, i32)> {
+        let mut p = POINT::default();
+        unsafe { GetCursorPos(&mut p).ok()? };
+        Some((p.x, p.y))
+    }
+
+    pub fn place_overlay(wanted: &str, x: i32, y: i32) {
+        for h in all_windows() {
+            if pid_of(h) != std::process::id() || title(h) != wanted {
+                continue;
+            }
+            unsafe {
+                let extra = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as i32;
+                let style = GetWindowLongW(h, GWL_EXSTYLE);
+                if style & extra != extra {
+                    SetWindowLongW(h, GWL_EXSTYLE, style | extra);
+                    let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                    // Sin marco ni sombra de Windows 11: si no, se ve un cuadrado.
+                    for (attribute, value) in [
+                        (DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0),
+                        (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0),
+                        (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE as i32),
+                    ] {
+                        let _ = DwmSetWindowAttribute(
+                            h,
+                            attribute,
+                            std::ptr::from_ref(&value).cast(),
+                            4,
+                        );
+                    }
+                }
+                let mut r = RECT::default();
+                if GetWindowRect(h, &mut r).is_ok() {
+                    let _ = SetWindowPos(
+                        h,
+                        Some(HWND_TOPMOST),
+                        x - (r.right - r.left) / 2,
+                        y - (r.bottom - r.top) / 2,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
         }
     }
 

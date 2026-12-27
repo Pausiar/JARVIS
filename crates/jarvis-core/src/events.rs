@@ -58,8 +58,17 @@ pub struct ProviderStatus {
     pub detail: String,
 }
 
+/// Señales para el cursor fantasma (píxeles físicos de pantalla).
+#[derive(Clone, Copy, Debug)]
+pub enum CursorCue {
+    Fly { x: i32, y: i32 },
+    Hit,
+    Miss,
+}
+
 #[derive(Clone, Debug)]
 pub enum AppEvent {
+    Cursor(CursorCue),
     State(AssistantState),
     /// Fragmento de texto generado por el LLM (streaming).
     Delta(String),

@@ -141,3 +141,9 @@ Esta sección es la más importante. Léela antes de dejar a JARVIS actuar sin v
 ## 7. Cómo informar de un problema de seguridad
 
 Si encuentras una forma de saltarte una protección, abre un issue en el repositorio indicando la orden exacta, la herramienta y la decisión que obtuviste. Si es algo que pueda causar daños inmediatos, avisa en privado al mantenedor antes de publicarlo.
+
+## Controles numerados y cursor (1.3.0)
+
+- `ui_snapshot` solo lee nombres, tipos y posiciones; nunca el contenido de los campos, y las contraseñas salen como «campo de contraseña».
+- `click_element` pasa por las mismas reglas de clic que `click_text` (compras, pegar, ventana que cambia).
+- `task_done` es una señal interna del agente: no actúa sobre el equipo.

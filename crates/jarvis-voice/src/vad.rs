@@ -28,7 +28,7 @@ impl Default for VadConfig {
             silence_end_frames: 35,   // 700 ms
             min_speech_frames: 10,    // 200 ms
             preroll_frames: 10,       // 200 ms
-            max_segment_frames: 750,  // 15 s
+            max_segment_frames: 1400, // 28 s
         }
     }
 }

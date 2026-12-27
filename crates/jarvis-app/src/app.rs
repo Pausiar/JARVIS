@@ -2,6 +2,7 @@
 //! estado del sistema, confirmaciones y ajustes.
 
 use crate::backend::{BackendChannels, BackendJoin, Command};
+use crate::ghost::{self, Ghost};
 use chrono::Datelike;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Pos2, RichText,
@@ -105,6 +106,7 @@ pub struct JarvisApp {
     wake_enabled: Arc<AtomicBool>,
     /// Hay una tarea en curso (lo lleva el backend, no el estado visible).
     busy: Arc<AtomicBool>,
+    ghost: Arc<std::sync::Mutex<Ghost>>,
     /// Herramientas bloqueadas por la parada de emergencia.
     locked: Arc<AtomicBool>,
     cfg: Config,
@@ -202,6 +204,7 @@ impl JarvisApp {
             tts_enabled: ch.tts_enabled,
             wake_enabled: ch.wake_enabled,
             busy: ch.busy,
+            ghost: Default::default(),
             locked: ch.locked,
             cfg: ch.cfg,
             paths: ch.paths,
@@ -292,6 +295,11 @@ impl JarvisApp {
         }
     }
 
+    /// El cursor fantasma acompaña mientras JARVIS trabaja.
+    fn ghost_visible(&self) -> bool {
+        self.cfg.ghost_cursor && self.busy.load(Ordering::SeqCst)
+    }
+
     fn drain_events(&mut self) {
         while let Ok(ev) = self.events_rx.try_recv() {
             match ev {
@@ -341,6 +349,11 @@ impl JarvisApp {
                         });
                     }
                 }
+                AppEvent::Cursor(cue) => self
+                    .ghost
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cue(cue),
                 AppEvent::Status(s) => self.status_line = s,
                 AppEvent::Error(e) => self.toast(e, true),
                 AppEvent::Notice(n) => self.toast(n, false),
@@ -1206,6 +1219,10 @@ impl JarvisApp {
                                 );
                                 ui.end_row();
 
+                                ui.label("Cursor");
+                                ui.checkbox(&mut draft.ghost_cursor, "Mostrar cursor de JARVIS");
+                                ui.end_row();
+
                                 ui.label("Confirmaciones");
                                 ui.checkbox(
                                     &mut draft.confirm_dangerous,
@@ -1584,6 +1601,15 @@ impl eframe::App for JarvisApp {
         self.drain_events();
         self.update_metrics();
 
+        // Con el HUD oculto `ui` no corre y el cursor no llegaría a declararse.
+        if self.ghost_visible()
+            && ctx.input(|i| {
+                i.viewport().minimized == Some(true) || i.viewport().visible() == Some(false)
+            })
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+
         // Nivel de voz suavizado para el reactor.
         let raw_level = f32::from_bits(self.level.load(Ordering::Relaxed));
         let target = (raw_level * 2.2).clamp(0.0, 1.0);
@@ -1591,8 +1617,16 @@ impl eframe::App for JarvisApp {
         ctx.request_repaint_after(Duration::from_millis(33));
     }
 
+    /// Fondo transparente para la ventana del cursor; el HUD pinta sus paneles.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.ghost_visible() {
+            ghost::show(&ctx, &self.ghost);
+        }
         let t = ctx.input(|i| i.time);
         self.ui_header(ui);
         self.ui_reactor(ui, t);
@@ -1860,7 +1894,7 @@ fn arc_points(center: Pos2, radius: f32, start: f64, end: f64, n: usize) -> Vec<
 }
 
 /// Dibuja el arc reactor animado según el estado y el nivel de micrófono.
-fn draw_reactor(
+pub(crate) fn draw_reactor(
     painter: &egui::Painter,
     rect: egui::Rect,
     t: f64,

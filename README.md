@@ -16,10 +16,11 @@ rápido, con voz manos libres, control real del equipo y memoria persistente.
 | 🧠 **IA con fallback** | Un solo cliente compatible con OpenAI para **Ollama local**, **GitHub Models**, **Google Gemini** y **NVIDIA NIM**. Si un proveedor falla, pasa automáticamente al siguiente. Respuestas en streaming. |
 | 🎙️ **Voz manos libres** | Escucha continua con wake word («Jarvis»). Di «Jarvis, abre Chrome» o bien «Jarvis» y después la orden. Whisper local (whisper.cpp, modelos GGML) para transcribir y voz neuronal local **Supertonic 3** (en CPU, 10 voces, 31 idiomas) para responder, con las voces de Windows como respaldo. |
 | ⚡ **Atajos instantáneos** | Hora, fecha, saludos, volumen, capturas, bloquear sesión y «recuerda que…» se resuelven sin llamar al LLM (milisegundos). |
-| 🤖 **Agente con control del PC** | El LLM encadena herramientas en varios pasos: abrir apps, enfocar ventanas, teclear, pulsar atajos, clic por OCR, leer pantalla, archivos, portapapeles, volumen, multimedia, web, PowerShell restringido (con confirmación). |
+| 🤖 **Agente con control del PC** | El LLM encadena herramientas en varios pasos: abrir apps, enfocar ventanas, teclear, pulsar atajos, clic por número de control (UI Automation) o por OCR, leer pantalla, archivos, portapapeles, volumen, multimedia, web, PowerShell restringido (con confirmación). |
 | 🛡️ **Puerta de seguridad** | Cada herramienta pasa por una política que permite, pide confirmación o bloquea. Protege el sistema operativo, compras y pagos, tarjetas e IBAN, terminales y contraseñas. Borrar va a la Papelera. Registro de auditoría. Ver [SEGURIDAD.md](docs/SEGURIDAD.md). |
 | 🧠 **Memoria y aprendizaje** | SQLite: historial de conversación y hechos/preferencias del usuario que se inyectan en el prompt. Herramientas `remember`, `recall`, `forget` y orden rápida «recuerda que…». |
 | 🖥️ **HUD egui** | Ventana nativa acelerada por GPU con arc reactor animado, nivel de voz, chat con streaming, estado de proveedores, métricas del sistema y reloj. |
+| 🔵 **Cursor de JARVIS** | Un reactor acompaña al puntero mientras trabaja y vuela hasta donde va a hacer clic. |
 | 🛑 **Barge-in** | Mientras habla, di «Jarvis» (o pulsa **Detener**, o di «silencio»/«cállate») para interrumpirle. |
 
 ---
@@ -131,7 +132,7 @@ Con el instalador, usa `%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe` en lugar de `
 
 ## Herramientas del agente
 
-30 herramientas: `open_app` · `open_url` · `search_web` · `fetch_url` · `list_windows` · `focus_window` · `window_action` · `type_text` · `press_key` · `scroll` · `click_text` (OCR) · `volume` · `media` · `clipboard_read` · `clipboard_write` · `screenshot` · `read_screen` (OCR) · `lock_screen` · `system_info` · `file_read` · `file_write` · `file_delete` (a la Papelera) · `file_move` · `file_list` · `file_search` · `open_path` · `remember` · `recall` · `forget` · `run_powershell` (lista blanca de cmdlets, con confirmación)
+32 herramientas: `open_app` · `open_url` · `search_web` · `fetch_url` · `list_windows` · `focus_window` · `window_action` · `type_text` · `press_key` · `scroll` · `click_text` (OCR) · `ui_snapshot` · `click_element` · `volume` · `media` · `clipboard_read` · `clipboard_write` · `screenshot` · `read_screen` (OCR) · `lock_screen` · `system_info` · `file_read` · `file_write` · `file_delete` (a la Papelera) · `file_move` · `file_list` · `file_search` · `open_path` · `remember` · `recall` · `forget` · `run_powershell` (lista blanca de cmdlets, con confirmación)
 
 Cada una pasa por la puerta de seguridad. Lo que no está en la lista se bloquea.
 
@@ -167,6 +168,7 @@ Cada una pasa por la puerta de seguridad. Lo que no está en la lista se bloquea
 | `tts_voice` | `""` | Voz neuronal `M1`–`M5` / `F1`–`F5` (vacío = `M3`, recomendada). Con `system`, parte del nombre de la voz de Windows (vacío = voz del idioma). |
 | `confirm_dangerous` | `true` | Pedir confirmación de las acciones de riesgo bajo. Con `false` se ejecutan sin preguntar; las de riesgo alto y las bloqueadas no cambian. |
 | `always_on_top` | `false` | Ventana siempre encima. |
+| `ghost_cursor` | `true` | Mostrar el cursor de JARVIS mientras actúa. |
 | `hotkey` | `"ctrl+shift+j"` | Atajo global para mostrar/ocultar (ejemplos: `ctrl+shift+j`, `alt+f5`). |
 | `stop_hotkey` | `"ctrl+shift+k"` | Atajo global para detener la tarea en curso. |
 | `takeover_mouse` | `true` | Detener la automatización si mueves el ratón (solo Windows). |
@@ -216,7 +218,7 @@ installer/jarvis.nsi            Instalador NSIS: accesos directos, desinstalador
 scripts/build-installer.ps1     Compila y empaqueta el instalador en dist/
 .github/workflows/release.yml   Compila y publica el instalador en Releases (tags v*)
 .github/workflows/ci.yml        Pruebas de jarvis-safety y jarvis-core en Windows (push y PR)
-docs/                           Web de GitHub Pages, SEGURIDAD.md, NOTAS-1.2.0.md y NOTAS-1.2.1.md
+docs/                           Web de GitHub Pages, SEGURIDAD.md, y las notas de cada versión
 ```
 
 Flujo de una orden:
@@ -282,7 +284,7 @@ Detalle, límites y qué no se puede garantizar: [docs/SEGURIDAD.md](docs/SEGURI
 - `fetch_url` devuelve texto plano de la página; no ejecuta JavaScript.
 - No incluye calendario, plugins dinámicos ni notificaciones proactivas del proyecto original.
 - La detección de compras y pagos es heurística y no lee la URL de la barra del navegador. OCR mira el monitor donde está la ventana que recibe la acción. Lista completa en [SEGURIDAD.md](docs/SEGURIDAD.md), sección 5.
-- Los cambios de la 1.2.1 están probados con tests, `--doctor` y `--transcribe`; falta la prueba manual de la ventana y el micrófono con el modelo real ([NOTAS-1.2.1.md](docs/NOTAS-1.2.1.md)). La lista de prueba manual general sigue en [NOTAS-1.2.0.md](docs/NOTAS-1.2.0.md).
+- En la 1.3.0 falta probar a mano las órdenes partidas por voz y el cursor minimizado o con varios monitores ([NOTAS-1.3.0.md](docs/NOTAS-1.3.0.md)). La lista de prueba manual general sigue en [NOTAS-1.2.0.md](docs/NOTAS-1.2.0.md).
 
 ---
 

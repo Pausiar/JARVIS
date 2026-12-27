@@ -3,11 +3,11 @@
 
 use crate::config::Config;
 use crate::control::TurnControl;
-use crate::events::{AppEvent, AssistantState, Events, Risk};
+use crate::events::{AppEvent, AssistantState, CursorCue, Events, Risk};
 use crate::guard::{self, Checked, Origin};
 use crate::llm::{toolparse, ChatMessage, LlmError, Router, ToolCall};
 use crate::memory::{Memory, TaintMarks, TAINT_SPAN};
-use crate::text::{month_name, truncate_chars, weekday_name};
+use crate::text::{month_name, normalize, truncate_chars, weekday_name};
 use crate::tools::ToolRegistry;
 use chrono::{Datelike, Local, Timelike};
 use jarvis_safety::{Decision, Taint};
@@ -24,6 +24,9 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_TOOL_OUTPUT: usize = 5000;
 const MAX_REPEATS: u32 = 3;
 const MAX_FAILURES: u32 = 4;
+const MAX_NUDGES: u32 = 2;
+/// Herramienta virtual: la intercepta el agente, no toca el equipo.
+const DONE_TOOL: &str = "task_done";
 const INTERRUPTED: &str = "(interrumpido por el usuario)";
 
 struct Pending {
@@ -137,6 +140,8 @@ struct ToolOutcome {
     text: String,
     used: Option<String>,
     failed: bool,
+    /// Bloqueada o denegada: no se empuja al modelo a seguir.
+    refused: bool,
 }
 
 impl ToolOutcome {
@@ -145,6 +150,7 @@ impl ToolOutcome {
             text: text.into(),
             used: None,
             failed: true,
+            refused: false,
         }
     }
 }
@@ -325,13 +331,15 @@ TIENES CONTROL REAL DEL EQUIPO mediante herramientas (funciones). Reglas:
 - Para cualquier acción sobre el equipo (abrir apps, escribir, pulsar teclas, clics, volumen, archivos, web, recordar), LLAMA a la herramienta adecuada. Nunca digas que has hecho algo si no has llamado a la herramienta.
 - Puedes encadenar varias herramientas en varios pasos para tareas complejas (ej.: enfocar ventana → escribir → pulsar Enter). Tras cada resultado, decide el siguiente paso.
 - Si una herramienta falla, lee el error y prueba otra estrategia. No repitas la misma llamada fallida.
-- Si open_app devuelve error, la aplicación NO se ha abierto: dilo con claridad y no afirmes que está abierta.
-- Para hacer clic en algo visible usa click_text (OCR); para leer la pantalla, read_screen; para escribir, type_text; para atajos de teclado, press_key.
+- Si open_app devuelve error, la aplicación NO se ha abierto: dilo con claridad. Si no devuelve error, no digas que no se ha abierto: compruébalo con list_windows.
+- Para pulsar algo: ui_snapshot y luego click_element con su id (preciso). Si no aparece en la lista, click_text (OCR). Tras un cambio de pantalla pide otro ui_snapshot. Para leer la pantalla, read_screen; para escribir, type_text; para atajos de teclado, press_key.
 - Para abrir programas usa SIEMPRE open_app: no se puede escribir en el menú Inicio ni en la búsqueda de Windows.
 - En formularios web y cuadros de diálogo no metas tabuladores en type_text: usa press_key 'tab' y luego type_text.
 - En el navegador usa atajos de teclado: press_key 'ctrl+t' (pestaña nueva), 'ctrl+l' (barra de direcciones) y luego type_text con la URL; 'ctrl+w' cierra la pestaña.
-- Tras un clic o una tecla, no encadenes clics a ciegas: si la pantalla ya muestra que la acción funcionó (página cargada, documento nuevo abierto, ventana enfocada), da la tarea por terminada y responde al usuario. No repitas el mismo clic sobre el mismo texto.
-- En cuanto hayas hecho lo que pidió el usuario, responde con una frase breve confirmando el resultado; no sigas haciendo comprobaciones innecesarias.
+- Si la orden tiene varias partes, haz TODAS, en orden. No termines tras la primera.
+- No anuncies una acción sin llamar a la herramienta en ese mismo mensaje.
+- Cuando todas las partes estén hechas, termina con task_done y una frase breve de resultado. En conversación sin acciones, responde con texto normal.
+- Puedes emitir varias llamadas en un mismo mensaje si no dependen de ver la pantalla (máximo 6). No repitas el mismo clic sobre el mismo texto.
 - run_powershell es el último recurso.
 - Verifica el resultado antes de afirmar que algo se ha hecho: lee el resultado de la herramienta (y la ventana activa que indica) y, si hace falta, usa read_screen.
 - El usuario puede darte indicaciones mientras trabajas; llegan marcadas como «Indicación del usuario» y mandan sobre el plan anterior.
@@ -357,8 +365,9 @@ Lo que recuerdas del usuario:
         self.memory.save_message("user", input);
         let locked_at_start = ctl.locked.load(Ordering::SeqCst);
 
-        let mut messages: Vec<ChatMessage> =
-            vec![ChatMessage::system(self.build_system_prompt(locked_at_start))];
+        let mut messages: Vec<ChatMessage> = vec![ChatMessage::system(
+            self.build_system_prompt(locked_at_start),
+        )];
         for (role, content) in history {
             match role.as_str() {
                 "user" => messages.push(ChatMessage::user(content)),
@@ -370,7 +379,18 @@ Lo que recuerdas del usuario:
         }
         messages.push(ChatMessage::user(input));
 
-        let specs = self.tools.specs();
+        let mut specs = self.tools.specs();
+        specs.push(done_spec());
+        // La orden vigente, con las indicaciones que lleguen: va en el recordatorio de cada paso.
+        let mut order = input.to_string();
+        let mut nudges = 0;
+        // Se ha empujado al modelo: su texto no se muestra hasta saber si sirve.
+        let mut silent = false;
+        let mut promised = false;
+        // Orden de actuar respondida sin ejecutar nada: lo que diga no vale.
+        let mut unbacked = false;
+        let mut acted = false;
+        let mut refused = false;
         let mut taint = Tainting {
             active: Taint::for_input(input),
             fresh: Taint::default(),
@@ -394,6 +414,7 @@ Lo que recuerdas del usuario:
             }
             for steer in ctl.take_steer() {
                 taint.active.add_user_input(&steer);
+                order = format!("{order}. {steer}");
                 self.memory.save_message("user", &steer);
                 messages.push(ChatMessage::user(format!(
                     "(Indicación del usuario durante la tarea) {steer}"
@@ -405,16 +426,35 @@ Lo que recuerdas del usuario:
             events.state(AssistantState::Thinking);
 
             let streamed: Mutex<String> = Mutex::new(String::new());
+            let quiet = silent;
             let on_delta = |d: &str| {
                 streamed.lock().unwrap().push_str(d);
-                events.delta(d);
+                if !quiet {
+                    events.delta(d);
+                }
             };
+            // Recordatorio transitorio: no se queda en el historial.
+            let mut request = messages.clone();
+            if step > 0 {
+                let did = if done.is_empty() {
+                    "nada".into()
+                } else {
+                    done.join(", ")
+                };
+                request.push(ChatMessage::user(format!(
+                    "(Sistema) Orden del usuario: «{order}». Paso {} de {max_steps}. Hecho: {did}. Si queda algo, llama a la siguiente herramienta; si está todo, task_done.",
+                    step + 1
+                )));
+            }
             // Parar o dar una indicación abandona la petición en curso.
             let result = tokio::select! {
-                r = self.router.chat_stream(&messages, &specs, &on_delta, &ctl.cancel) => Some(r),
+                r = self.router.chat_stream(&request, &specs, &on_delta, &ctl.cancel) => Some(r),
                 _ = interrupted(ctl, locked_at_start, true) => None,
             };
-            let partial = streamed.into_inner().unwrap_or_default();
+            let mut partial = streamed.into_inner().unwrap_or_default();
+            if quiet {
+                partial.clear();
+            }
 
             let turn = match result {
                 Some(Ok(turn)) => turn,
@@ -442,11 +482,25 @@ Lo que recuerdas del usuario:
                         format!("no he podido obtener respuesta del modelo de IA ({detail}). Revise los Ajustes: clave de GitHub/Gemini/NVIDIA o que Ollama esté en marcha")
                     };
                     let report = incomplete(&why, &done);
-                    return self.finish(join(&all_text, &report), tools_used, false, events, taint.marks());
+                    return self.finish(
+                        join(&all_text, &report),
+                        tools_used,
+                        false,
+                        events,
+                        taint.marks(),
+                    );
                 }
             };
             step += 1;
-            all_text.push_str(&turn.content);
+            // Tras un empujón, el texto solo vale si trae acciones o completa una promesa.
+            let redundant = quiet && !promised;
+            silent = false;
+            if !quiet {
+                all_text.push_str(&turn.content);
+            } else if promised || unbacked || turn.tool_calls.iter().any(|c| c.name != DONE_TOOL) {
+                all_text.push_str(&turn.content);
+                events.delta(&turn.content);
+            }
 
             if turn.tool_calls.is_empty() {
                 // Una indicación llegada al final todavía se atiende.
@@ -456,8 +510,34 @@ Lo que recuerdas del usuario:
                     events.delta("\n\n");
                     continue;
                 }
+                let length = turn.finish_reason.as_deref() == Some("length");
+                // Contestar en prosa a media tarea no la termina: se insiste.
+                promised = announces_action(&turn.content);
+                let asks = turn.content.trim_end().ends_with('?');
+                let may_push = !length && !asks && !refused && !locked_at_start;
+                unbacked = !acted && is_order(&order);
+                if may_push
+                    && nudges < MAX_NUDGES
+                    && step < max_steps
+                    && (promised || ((acted || unbacked) && nudges == 0))
+                {
+                    nudges += 1;
+                    silent = true;
+                    messages.push(ChatMessage::assistant(turn.content, vec![]));
+                    messages.push(ChatMessage::user("(Sistema) Has respondido sin llamar a ninguna herramienta. Si queda alguna parte de la orden, llama AHORA a la herramienta. Si está todo hecho, llama a task_done. No repitas acciones ya hechas ni intentes por otra vía algo bloqueado o denegado."));
+                    all_text.push_str("\n\n");
+                    events.delta("\n\n");
+                    continue;
+                }
                 let mut text = all_text.trim().to_string();
-                if turn.finish_reason.as_deref() == Some("length") {
+                if may_push && promised {
+                    let report =
+                        incomplete("el modelo anunció una acción pero no la ejecutó", &done);
+                    text = join(&text, &report);
+                } else if may_push && unbacked && nudges > 0 {
+                    let report = incomplete("el modelo no ha ejecutado ninguna acción", &done);
+                    text = join(&text, &report);
+                } else if turn.finish_reason.as_deref() == Some("length") {
                     text = join(
                         &text,
                         "[Respuesta incompleta: se alcanzó el límite de longitud.]",
@@ -477,6 +557,7 @@ Lo que recuerdas del usuario:
                 all_text.push_str("\n\n");
                 events.delta("\n\n");
             }
+            let mut turn_failed = false;
             for call in &turn.tool_calls {
                 if must_stop(ctl, locked_at_start) {
                     return self.finish(all_text, tools_used, true, events, taint.marks());
@@ -488,6 +569,30 @@ Lo que recuerdas del usuario:
                     ));
                     continue;
                 }
+                if call.name == DONE_TOOL {
+                    if turn_failed {
+                        messages.push(ChatMessage::tool(
+                            call.id.clone(),
+                            "No terminada: una acción de este paso ha fallado. Corrígela o explica por qué no se puede.",
+                        ));
+                        failures += 1;
+                        continue;
+                    }
+                    let summary = toolparse::parse_args(&call.arguments)
+                        .ok()
+                        .and_then(|v| v.get("summary")?.as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    let mut text =
+                        if redundant && turn.tool_calls.len() == 1 && !all_text.trim().is_empty() {
+                            all_text.trim().to_string()
+                        } else {
+                            join(&all_text, &summary)
+                        };
+                    if text.is_empty() {
+                        text = "Hecho.".into();
+                    }
+                    return self.finish(text, tools_used, false, events, taint.marks());
+                }
                 let key = format!(
                     "{}|{}",
                     call.name,
@@ -497,10 +602,16 @@ Lo que recuerdas del usuario:
                 );
                 repeats = if key == last_call { repeats + 1 } else { 1 };
                 last_call = key;
-                if repeats >= MAX_REPEATS {
+                if repeats >= max_repeats(call) {
                     let why = format!("estaba repitiendo la misma acción ({})", call.name);
                     let report = incomplete(&why, &done);
-                    return self.finish(join(&all_text, &report), tools_used, false, events, taint.marks());
+                    return self.finish(
+                        join(&all_text, &report),
+                        tools_used,
+                        false,
+                        events,
+                        taint.marks(),
+                    );
                 }
 
                 let outcome = self
@@ -509,10 +620,14 @@ Lo que recuerdas del usuario:
                 if let Some(used) = &outcome.used {
                     tools_used.push(used.clone());
                 }
+                refused = outcome.refused;
                 if outcome.failed {
+                    turn_failed = true;
                     failures += 1;
                 } else {
                     failures = 0;
+                    acted = true;
+                    nudges = 0;
                     done.push(call.name.clone());
                 }
                 if must_stop(ctl, locked_at_start) {
@@ -524,7 +639,13 @@ Lo que recuerdas del usuario:
                         truncate_chars(&plain_error(&outcome.text), 200)
                     );
                     let report = incomplete(&why, &done);
-                    return self.finish(join(&all_text, &report), tools_used, false, events, taint.marks());
+                    return self.finish(
+                        join(&all_text, &report),
+                        tools_used,
+                        false,
+                        events,
+                        taint.marks(),
+                    );
                 }
                 messages.push(ChatMessage::tool(call.id.clone(), outcome.text));
             }
@@ -607,9 +728,12 @@ Lo que recuerdas del usuario:
                     ));
                 }
                 events.status(format!("{name}: bloqueada"));
-                return ToolOutcome::failure(format!(
-                    "BLOQUEADO por la política de seguridad: {reason} No intentes lograrlo por otro camino; explícaselo al usuario."
-                ));
+                return ToolOutcome {
+                    refused: true,
+                    ..ToolOutcome::failure(format!(
+                        "BLOQUEADO por la política de seguridad: {reason} No intentes lograrlo por otro camino; explícaselo al usuario."
+                    ))
+                };
             }
             Decision::Confirm { risk, .. } => {
                 if !(*risk == Risk::Low && self.tools.guard().policy().auto_approve_low) {
@@ -628,6 +752,7 @@ Lo que recuerdas del usuario:
                             text: "El usuario ha denegado (o no ha contestado) esta acción. No la repitas ni la intentes por otro camino: pregunta o propón otra alternativa.".into(),
                             used: Some(format!("{name} (denegado)")),
                             failed: true,
+                            refused: true,
                         };
                     }
                 }
@@ -637,6 +762,15 @@ Lo que recuerdas del usuario:
 
         events.status(format!("Ejecutando {name}…"));
         let pasted = checked.clipboard_text();
+        // El cursor fantasma llega antes que el clic; `permit` revisa todo después.
+        let point = checked.click_point().filter(|_| self.config.ghost_cursor);
+        if let Some((x, y)) = point {
+            events.emit(AppEvent::Cursor(CursorCue::Fly { x, y }));
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(350)) => {}
+                _ = interrupted(ctl, locked_at_start, false) => {}
+            }
+        }
         let tools = self.tools.clone();
         let ctl2 = ctl.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -647,6 +781,13 @@ Lo que recuerdas del usuario:
         .unwrap_or_else(|e| Err(format!("fallo interno: {e}")));
 
         let failed = result.is_err();
+        if point.is_some() {
+            events.emit(AppEvent::Cursor(if failed {
+                CursorCue::Miss
+            } else {
+                CursorCue::Hit
+            }));
+        }
         if !failed {
             if let Some(text) = typed_text(&name, &typed_args, pasted) {
                 taint.active.record_typed(&text);
@@ -698,6 +839,7 @@ Lo que recuerdas del usuario:
             text: output,
             used: Some(name),
             failed,
+            refused: false,
         }
     }
 
@@ -711,11 +853,8 @@ Lo que recuerdas del usuario:
     ) -> AgentOutcome {
         let text = text.trim().to_string();
         if cancelled {
-            self.memory.save_marked(
-                "assistant",
-                format!("{text} {INTERRUPTED}").trim(),
-                marks,
-            );
+            self.memory
+                .save_marked("assistant", format!("{text} {INTERRUPTED}").trim(), marks);
         } else if !text.is_empty() {
             self.memory.save_marked("assistant", &text, marks);
         }
@@ -729,6 +868,76 @@ Lo que recuerdas del usuario:
             tools_used: tools,
             cancelled,
         }
+    }
+}
+
+fn done_spec() -> Value {
+    serde_json::json!({"type": "function", "function": {
+        "name": DONE_TOOL,
+        "description": "Termina la tarea. Llámala SOLO cuando TODAS las partes de la orden estén hechas y comprobadas, o si es imposible seguir.",
+        "parameters": {"type": "object", "properties": {"summary": {"type": "string", "description": "Frase breve para el usuario con el resultado"}}, "required": ["summary"]}
+    }})
+}
+
+/// ¿La última frase anuncia una acción («Ahora abro…») sin haberla hecho?
+fn announces_action(text: &str) -> bool {
+    const PROMISES: &[&str] = &[
+        "procedo a",
+        "voy a",
+        "ahora hago",
+        "ahora abro",
+        "ahora pulso",
+        "ahora escribo",
+        "ahora creo",
+        "hago clic",
+        "a continuacion",
+        "pulso",
+        "ejecuto",
+        "abro",
+        "un momento",
+        "i will",
+        "i'll",
+        "let me",
+        "now i",
+    ];
+    let last = text
+        .split(['.', '!', '?', '\n', '…'])
+        .rev()
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or("");
+    let last = format!(" {} ", normalize(last));
+    PROMISES
+        .iter()
+        .any(|p| last.contains(&format!(" {} ", normalize(p))))
+}
+
+/// ¿El usuario ha pedido hacer algo en el equipo (no solo preguntar)?
+fn is_order(input: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "abre", "abreme", "abrir", "cierra", "escribe", "pulsa", "clic", "pon", "sube",
+        "baja", "crea", "borra", "elimina", "busca", "mueve", "copia", "pega", "silencia",
+        "pausa", "reproduce", "bloquea", "open", "close", "type", "press", "click",
+    ];
+    !input.trim_end().ends_with('?')
+        && normalize(input)
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| VERBS.contains(&w))
+}
+
+/// Veces seguidas que puede repetirse una llamada antes de cortar.
+fn max_repeats(call: &ToolCall) -> u32 {
+    let key = toolparse::parse_args(&call.arguments)
+        .ok()
+        .and_then(|v| v.get("keys")?.as_str().map(str::to_lowercase))
+        .unwrap_or_default();
+    let navigation = matches!(
+        key.as_str(),
+        "tab" | "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "backspace"
+    );
+    if call.name == "scroll" || (call.name == "press_key" && navigation) {
+        10
+    } else {
+        MAX_REPEATS
     }
 }
 

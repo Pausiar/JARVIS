@@ -81,6 +81,8 @@ pub struct Config {
     /// Pedir confirmación antes de ejecutar herramientas peligrosas (PowerShell).
     pub confirm_dangerous: bool,
     pub always_on_top: bool,
+    /// Mostrar el cursor fantasma mientras JARVIS actúa.
+    pub ghost_cursor: bool,
     /// Atajo global para mostrar/ocultar el HUD (formato "ctrl+shift+j").
     pub hotkey: String,
     /// Atajo global para detener al agente (formato "ctrl+shift+k").
@@ -131,6 +133,7 @@ impl Default for Config {
             tts_voice: String::new(),
             confirm_dangerous: true,
             always_on_top: false,
+            ghost_cursor: true,
             hotkey: "ctrl+shift+j".into(),
             stop_hotkey: "ctrl+shift+k".into(),
             takeover_mouse: true,
@@ -162,8 +165,8 @@ impl Paths {
             PathBuf::from(home)
         } else if is_cargo_target_exe() {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-        } else if let Some(dir) = std::env::var_os("LOCALAPPDATA")
-            .or_else(|| std::env::var_os("APPDATA"))
+        } else if let Some(dir) =
+            std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA"))
         {
             PathBuf::from(dir).join("JARVIS")
         } else {
@@ -257,7 +260,9 @@ impl Config {
                     }
                 },
                 Err(e) => {
-                    tracing::warn!("No se pudo leer data/config.json: {e}; se usan los valores por defecto");
+                    tracing::warn!(
+                        "No se pudo leer data/config.json: {e}; se usan los valores por defecto"
+                    );
                     Config::default()
                 }
             }
@@ -270,7 +275,9 @@ impl Config {
         if cfg.migrate_legacy() {
             match cfg.save(&paths.config_file) {
                 Ok(()) => tracing::info!("data/config.json migrado a la versión {CONFIG_VERSION}"),
-                Err(e) => tracing::warn!("No se pudo guardar la migración de data/config.json: {e}"),
+                Err(e) => {
+                    tracing::warn!("No se pudo guardar la migración de data/config.json: {e}")
+                }
             }
         }
 
@@ -512,7 +519,10 @@ fn write_defaults(c: &Config, paths: &Paths) {
     if let Err(e) = c.save(&paths.config_file) {
         tracing::warn!("No se pudo crear data/config.json: {e}");
     } else {
-        tracing::info!("Configuración inicial creada en {}", paths.config_file.display());
+        tracing::info!(
+            "Configuración inicial creada en {}",
+            paths.config_file.display()
+        );
     }
 }
 
@@ -568,10 +578,8 @@ mod tests {
 
     /// Rutas dentro de un directorio temporal propio de cada test.
     fn temp_paths(name: &str) -> Paths {
-        let base = std::env::temp_dir().join(format!(
-            "jarvis-cfg-test-{name}-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("jarvis-cfg-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         Paths {
@@ -751,7 +759,8 @@ mod tests {
         cfg.github_token = "gh-from-env".into();
         cfg.env_keys.push(("github_token", "gh-from-env".into()));
         cfg.nvidia_api_key = "nvapi-from-env".into();
-        cfg.env_keys.push(("nvidia_api_key", "nvapi-from-env".into()));
+        cfg.env_keys
+            .push(("nvidia_api_key", "nvapi-from-env".into()));
         cfg.save(&paths.config_file).unwrap();
 
         let disk: Config =

@@ -249,7 +249,10 @@ fn dispatch(tool: &str, args: &Value, facts: &Facts, cfg: &PolicyCfg) -> Decisio
         "click_text" => with_str(args, "text", |text| {
             let mut d = gui::classify_click(facts, cfg);
             let pastes = gui::is_paste_label(text)
-                || facts.click.as_ref().is_some_and(|c| gui::is_paste_label(&c.label));
+                || facts
+                    .click
+                    .as_ref()
+                    .is_some_and(|c| gui::is_paste_label(&c.label));
             if pastes {
                 d = d.worst(classify_paste(facts, cfg));
             }
@@ -268,7 +271,18 @@ fn dispatch(tool: &str, args: &Value, facts: &Facts, cfg: &PolicyCfg) -> Decisio
             d.worst(gui::classify_click(&with_label, cfg))
         }),
         "click_element" => match args.get("id") {
-            Some(id) if !id.is_null() => gui::classify_click(facts, cfg),
+            Some(id) if !id.is_null() => {
+                let d = gui::classify_click(facts, cfg);
+                let pastes = facts.click.as_ref().is_some_and(|c| {
+                    gui::is_paste_label(&c.label)
+                        || c.element.as_deref().is_some_and(gui::is_paste_label)
+                });
+                if pastes {
+                    d.worst(classify_paste(facts, cfg))
+                } else {
+                    d
+                }
+            }
             _ => missing("id"),
         },
 

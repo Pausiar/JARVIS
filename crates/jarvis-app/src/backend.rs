@@ -118,7 +118,9 @@ impl SpeechClock {
             start <= to
                 && match end {
                     None => true,
-                    Some(end) if guard => echo_risk(false, Some(from.saturating_duration_since(end))),
+                    Some(end) if guard => {
+                        echo_risk(false, Some(from.saturating_duration_since(end)))
+                    }
                     Some(end) => from < end,
                 }
         })
@@ -783,6 +785,14 @@ fn passes_without_wake(
         || (locked && is_unlock_phrase(words))
 }
 
+/// ¿Suena a la segunda mitad de una orden partida por una pausa?
+fn is_continuation(words: &str) -> bool {
+    matches!(
+        words.split_whitespace().next(),
+        Some("y" | "luego" | "despues" | "tambien" | "ademas" | "entonces" | "and" | "then")
+    )
+}
+
 fn echo_risk(speaking: bool, ended_ago: Option<Duration>) -> bool {
     speaking || ended_ago.is_some_and(|d| d < ECHO_GUARD)
 }
@@ -1058,9 +1068,7 @@ fn load_voice_engine(
 
 type Stamped = (Instant, Vec<f32>);
 
-fn stamp_audio(
-    raw: std::sync::mpsc::Receiver<Vec<f32>>,
-) -> std::sync::mpsc::Receiver<Stamped> {
+fn stamp_audio(raw: std::sync::mpsc::Receiver<Vec<f32>>) -> std::sync::mpsc::Receiver<Stamped> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for samples in raw {
@@ -1100,6 +1108,8 @@ fn spawn_voice_worker(
             };
             let mut engine_failed = preload && engine.is_none();
             let mut awaiting_until: Option<Instant> = None;
+            // Cuándo terminó la última orden enviada: lo que siga puede ser su resto.
+            let mut last_order: Option<Instant> = None;
             // Frase en curso: cuándo empezó y si entonces podía ser eco.
             let mut speech_at: Option<Instant> = None;
 
@@ -1137,8 +1147,8 @@ fn spawn_voice_worker(
                     .lock()
                     .unwrap()
                     .is_some_and(|t| Instant::now() >= t);
-                // Una frase dura como mucho 15 s: si hay una en curso, se espera.
-                let talking = speech_at.is_some_and(|t| t.elapsed() < Duration::from_secs(16));
+                // Una frase dura como mucho 28 s: si hay una en curso, se espera.
+                let talking = speech_at.is_some_and(|t| t.elapsed() < Duration::from_secs(29));
                 if expired && !talking && ptt.load(Ordering::SeqCst) {
                     core.set_ptt(false);
                     core.end_recording();
@@ -1208,7 +1218,14 @@ fn spawn_voice_worker(
                                 let _ = cmd_tx.send(Command::VoiceTranscript(t, echo));
                             };
 
+                            let continues = wake_enabled.load(Ordering::Relaxed)
+                                && is_continuation(&norm)
+                                && last_order.is_some_and(|t| {
+                                    began.saturating_duration_since(t) <= Duration::from_secs(4)
+                                });
+
                             if is_ptt {
+                                last_order = Some(captured);
                                 send(text);
                             } else if has_wake && wake_enabled.load(Ordering::Relaxed) {
                                 // Barge-in: calla, pero no interrumpe la tarea en curso.
@@ -1218,6 +1235,7 @@ fn spawn_voice_worker(
                                 let rest = strip_wake(&text, &wake);
                                 if rest.chars().filter(|c| c.is_alphanumeric()).count() >= 2 {
                                     awaiting_until = None;
+                                    last_order = Some(captured);
                                     send(rest);
                                 } else {
                                     awaiting_until = Some(Instant::now() + Duration::from_secs(8));
@@ -1226,15 +1244,17 @@ fn spawn_voice_worker(
                                         events.status("Le escucho…");
                                     }
                                 }
-                            } else if in_window
-                                || passes_without_wake(
-                                    &phrase_words(&text, &wake),
-                                    core.is_busy(),
-                                    core.is_speaking(),
-                                    core.is_confirming(),
-                                    core.locked.load(Ordering::SeqCst),
-                                )
-                            {
+                            } else if in_window || continues {
+                                awaiting_until = None;
+                                last_order = Some(captured);
+                                send(text);
+                            } else if passes_without_wake(
+                                &phrase_words(&text, &wake),
+                                core.is_busy(),
+                                core.is_speaking(),
+                                core.is_confirming(),
+                                core.locked.load(Ordering::SeqCst),
+                            ) {
                                 awaiting_until = None;
                                 send(text);
                             }
@@ -1388,6 +1408,13 @@ mod tests {
     }
 
     #[test]
+    fn continuation_of_an_order() {
+        assert!(is_continuation("y que abras drive"));
+        assert!(!is_continuation("yo no"));
+        assert!(!is_continuation("que haces"));
+    }
+
+    #[test]
     fn routes_input_when_busy_and_confirming() {
         let r = |t: &str, voice, echo, busy, confirming| {
             route(&words(t), voice, echo, busy, confirming)
@@ -1462,7 +1489,13 @@ mod tests {
         assert!(passes_without_wake("no", true, false, true, false));
         // Con las herramientas bloqueadas se puede pedir reactivarlas sin wake word.
         assert!(passes_without_wake("reactivar", false, false, false, true));
-        assert!(!passes_without_wake("reactivar", false, false, false, false));
+        assert!(!passes_without_wake(
+            "reactivar",
+            false,
+            false,
+            false,
+            false
+        ));
     }
 
     #[test]

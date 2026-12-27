@@ -46,6 +46,7 @@ pub(crate) trait Env: Send + Sync {
     /// Texto del monitor donde está la ventana; `Unknown` si no se puede saber.
     fn screen_text(&self, hwnd: Option<isize>) -> ScreenCtx;
     fn locate_text(&self, query: &str) -> Result<ClickTarget, String>;
+    fn locate_element(&self, id: u64) -> Result<ClickTarget, String>;
     fn resolve_app(&self, name: &str) -> Result<AppTarget, String>;
     fn clipboard(&self) -> Option<String>;
     fn path_facts(&self, arg: &str) -> PathFacts;
@@ -85,6 +86,9 @@ impl Env for RealEnv {
     }
     fn locate_text(&self, query: &str) -> Result<ClickTarget, String> {
         system::locate_text(&self.paths, &self.language, query)
+    }
+    fn locate_element(&self, id: u64) -> Result<ClickTarget, String> {
+        system::locate_element(id)
     }
     fn resolve_app(&self, name: &str) -> Result<AppTarget, String> {
         system::resolve_app(name)
@@ -126,6 +130,10 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// Punto de pantalla donde caerá el clic, si la llamada hace uno.
+    pub(crate) fn click_point(&self) -> Option<(i32, i32)> {
+        self.snapshot.click.as_ref().map(|c| (c.x, c.y))
+    }
     pub fn tool(&self) -> &str {
         &self.snapshot.tool
     }
@@ -301,16 +309,26 @@ impl Guard {
                     }
                 }
             }
+            "click_element" => {
+                if let Some(id) = args.get("id").and_then(Value::as_u64) {
+                    match self.env.locate_element(id) {
+                        Ok(target) => facts.click = Some(target),
+                        Err(e) => unavailable = Some(e),
+                    }
+                }
+            }
             _ => {}
         }
 
+        let pastes_label = facts.click.as_ref().is_some_and(|c| {
+            gui::is_paste_label(&c.label)
+                || (tool == "click_element"
+                    && c.element.as_deref().is_some_and(gui::is_paste_label))
+        });
         let pastes = (tool == "press_key" && text("keys").is_some_and(gui::is_paste_combo))
+            || (tool == "click_element" && pastes_label)
             || (tool == "click_text"
-                && (text("text").is_some_and(gui::is_paste_label)
-                    || facts
-                        .click
-                        .as_ref()
-                        .is_some_and(|c| gui::is_paste_label(&c.label))));
+                && (text("text").is_some_and(gui::is_paste_label) || pastes_label));
         if pastes {
             facts.clipboard = self.env.clipboard();
         }
@@ -552,6 +570,13 @@ fn describe(
                 label.unwrap_or_else(|| arg("text"))
             )
         }
+        "click_element" => {
+            let label = facts.click.as_ref().map(|c| c.label.clone());
+            format!(
+                "Hacer clic en «{}»{into}",
+                label.unwrap_or_else(|| "?".into())
+            )
+        }
         "open_app" => format!("Abrir la aplicación {}", arg("name")),
         "open_url" | "fetch_url" => format!("Abrir la dirección {}", arg("url")),
         "open_path" => format!("Abrir {}", arg("path")),
@@ -620,7 +645,10 @@ fn describe(
     if let Some(c) = &facts.click {
         lines.push(format!("Clic en «{}» en ({}, {})", c.label, c.x, c.y));
         if let Some(e) = &c.element {
-            lines.push(format!("Control bajo el clic: «{}»", truncate_chars(e, 300)));
+            lines.push(format!(
+                "Control bajo el clic: «{}»",
+                truncate_chars(e, 300)
+            ));
         }
     }
     if let Some(text) = &facts.clipboard {
