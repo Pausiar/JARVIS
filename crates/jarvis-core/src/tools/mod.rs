@@ -327,7 +327,7 @@ impl ToolRegistry {
     fn verify_target(&self, p: &guard::PermitParts) -> Result<(), String> {
         let keyboard = matches!(
             p.tool.as_str(),
-            "type_text" | "press_key" | "scroll" | "window_action"
+            "type_text" | "press_key" | "scroll" | "window_action" | "draw"
         );
         if keyboard {
             let expected = p
@@ -512,6 +512,16 @@ pub fn build_registry(cfg: &Config, paths: &Paths, memory: Arc<Memory>) -> ToolR
             &["id"],
         ),
         |_args, ctx| system::click_at(ctx.click.ok_or("No se ha localizado dónde hacer clic")?),
+    );
+
+    r.register(
+        "draw",
+        "Dibuja en Paint arrastrando el ratón. Coordenadas 0-1000 sobre un cuadrado en el centro del lienzo (0,0 arriba a la izquierda). Cada trazo es una línea continua [x1,y1,x2,y2,...]. Haz el dibujo completo en una sola llamada, con muchos trazos y puntos (máx. 60 trazos).",
+        object(
+            json!({"strokes": {"type": "array", "description": "Lista de trazos", "items": {"type": "array", "items": {"type": "integer"}}}}),
+            &["strokes"],
+        ),
+        |args, ctx| system::draw(&args, ctx.stop),
     );
 
     // ── Audio y multimedia ──────────────────────────────────────────

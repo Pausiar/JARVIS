@@ -104,6 +104,7 @@ impl Taint {
                 | "type_text"
                 | "press_key"
                 | "scroll"
+                | "draw"
                 | "volume"
                 | "media"
                 | "clipboard_write"

@@ -333,6 +333,8 @@ TIENES CONTROL REAL DEL EQUIPO mediante herramientas (funciones). Reglas:
 - Si una herramienta falla, lee el error y prueba otra estrategia. No repitas la misma llamada fallida.
 - Si open_app devuelve error, la aplicación NO se ha abierto: dilo con claridad. Si no devuelve error, no digas que no se ha abierto: compruébalo con list_windows.
 - Para pulsar algo: ui_snapshot y luego click_element con su id (preciso). Si no aparece en la lista, click_text (OCR). Tras un cambio de pantalla pide otro ui_snapshot. Para leer la pantalla, read_screen; para escribir, type_text; para atajos de teclado, press_key.
+- Para dibujar en Paint: open_app «Paint» y después draw con el dibujo entero. Si piden algo complejo (un cuadro famoso, un retrato), no te niegues ni preguntes: haz un boceto sencillo con sus rasgos reconocibles y dilo.
+- Documento nuevo de Google: escribe docs.new en la barra de direcciones (hoja: sheets.new; presentación: slides.new). No navegues por los menús de Drive. Tras cargar, escribe directamente.
 - Para abrir programas usa SIEMPRE open_app: no se puede escribir en el menú Inicio ni en la búsqueda de Windows.
 - En formularios web y cuadros de diálogo no metas tabuladores en type_text: usa press_key 'tab' y luego type_text.
 - En el navegador usa atajos de teclado: press_key 'ctrl+t' (pestaña nueva), 'ctrl+l' (barra de direcciones) y luego type_text con la URL; 'ctrl+w' cierra la pestaña.
@@ -914,9 +916,32 @@ fn announces_action(text: &str) -> bool {
 /// ¿El usuario ha pedido hacer algo en el equipo (no solo preguntar)?
 fn is_order(input: &str) -> bool {
     const VERBS: &[&str] = &[
-        "abre", "abreme", "abrir", "cierra", "escribe", "pulsa", "clic", "pon", "sube",
-        "baja", "crea", "borra", "elimina", "busca", "mueve", "copia", "pega", "silencia",
-        "pausa", "reproduce", "bloquea", "open", "close", "type", "press", "click",
+        "abre",
+        "abreme",
+        "abrir",
+        "cierra",
+        "escribe",
+        "pulsa",
+        "clic",
+        "pon",
+        "sube",
+        "baja",
+        "crea",
+        "borra",
+        "elimina",
+        "busca",
+        "mueve",
+        "copia",
+        "pega",
+        "silencia",
+        "pausa",
+        "reproduce",
+        "bloquea",
+        "open",
+        "close",
+        "type",
+        "press",
+        "click",
     ];
     !input.trim_end().ends_with('?')
         && normalize(input)

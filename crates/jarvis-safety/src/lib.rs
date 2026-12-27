@@ -208,6 +208,11 @@ fn dispatch(tool: &str, args: &Value, facts: &Facts, cfg: &PolicyCfg) -> Decisio
         | "clipboard_read" | "read_screen" | "lock_screen" | "system_info" | "recall"
         | "remember" | "forget" | "ui_snapshot" => Decision::Allow,
 
+        "draw" => match args.get("strokes") {
+            Some(s) if s.is_array() => gui::classify_draw(facts, cfg),
+            _ => missing("strokes"),
+        },
+
         "clipboard_write" => match args.get("text").and_then(Value::as_str) {
             Some(text) => gui::classify_clipboard(text),
             None => missing("text"),
@@ -369,6 +374,7 @@ fn is_blocked_when_elevated(tool: &str, args: &Value) -> bool {
                 | "click_text"
                 | "click_element"
                 | "scroll"
+                | "draw"
         )
 }
 
@@ -500,6 +506,7 @@ mod tests {
             "file_move",
             "ui_snapshot",
             "click_element",
+            "draw",
         ] {
             let d = eval(tool, json!({}), &Facts::default());
             assert_ne!(rule(&d), "herramienta_desconocida", "{tool}");

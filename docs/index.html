@@ -39,7 +39,7 @@
       <a class="btn primary" href="https://github.com/Pausiar/JARVIS/releases/latest">Descargar para Windows</a>
       <a class="btn" href="https://github.com/Pausiar/JARVIS">Código en GitHub</a>
     </div>
-    <p class="meta">v1.3.0 · Windows 10/11 · Rust · Licencia MIT</p>
+    <p class="meta">v1.4.0 · Windows 10/11 · Rust · Licencia MIT</p>
   </section>
 
   <section class="wrap features" aria-label="Características">
@@ -53,7 +53,7 @@
     </article>
     <article class="card">
       <h3>Agente del PC</h3>
-      <p>32 herramientas: abrir apps, ventanas, teclado y atajos, OCR de pantalla, archivos (borrado a la Papelera), web, volumen, multimedia y PowerShell restringido con confirmación.</p>
+      <p>33 herramientas: abrir apps, ventanas, teclado y atajos, OCR de pantalla, archivos (borrado a la Papelera), web, volumen, multimedia y PowerShell restringido con confirmación.</p>
     </article>
     <article class="card">
       <h3>Memoria</h3>
@@ -76,7 +76,7 @@
   <section class="wrap" id="instalacion">
     <h2>Instalación</h2>
     <ol class="steps">
-      <li>Descarga <code>JARVIS-Setup-1.3.0.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
+      <li>Descarga <code>JARVIS-Setup-1.4.0.exe</code> desde <a href="https://github.com/Pausiar/JARVIS/releases/latest">Releases</a> y ábrelo.</li>
       <li>El asistente instala J.A.R.V.I.S. para tu usuario en <code>%LOCALAPPDATA%\Programs\JARVIS</code>, sin pedir administrador.</li>
       <li>Crea el acceso directo <strong>JARVIS</strong> en el escritorio y en el menú Inicio.</li>
       <li>Abre JARVIS desde el acceso directo.</li>
@@ -216,13 +216,13 @@
       <li><strong>Voz:</strong> «confirmo» aprueba solo acciones de riesgo bajo; las de riesgo alto requieren el botón.</li>
     </ul>
     <p><strong>Lo que no se puede garantizar:</strong> todas estas protecciones son de «mejor esfuerzo»; la detección de compras es heurística y no lee la URL de la barra del navegador; el OCR solo mira el monitor de la ventana que recibe la acción; el modelo puede dejarse influir por contenido de una web. Por eso, <strong>no guardes tarjetas en el navegador</strong> mientras uses JARVIS y <strong>no lo ejecutes como administrador</strong>.</p>
-    <p>Detalle completo: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/SEGURIDAD.md">SEGURIDAD.md</a>. Novedades: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/NOTAS-1.3.0.md">NOTAS-1.3.0.md</a> (lista de prueba manual: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/NOTAS-1.2.0.md">NOTAS-1.2.0.md</a>).</p>
+    <p>Detalle completo: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/SEGURIDAD.md">SEGURIDAD.md</a>. Novedades: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/NOTAS-1.4.0.md">NOTAS-1.4.0.md</a> (lista de prueba manual: <a href="https://github.com/Pausiar/JARVIS/blob/main/docs/NOTAS-1.2.0.md">NOTAS-1.2.0.md</a>).</p>
   </section>
 
   <section class="wrap" id="herramientas">
     <h2>Herramientas del agente (30)</h2>
     <pre class="tools"><code>open_app · open_url · search_web · fetch_url · list_windows · focus_window · window_action
-type_text · press_key · scroll · click_text (OCR) · ui_snapshot · click_element · volume · media
+type_text · press_key · scroll · click_text (OCR) · ui_snapshot · click_element · draw · volume · media
 clipboard_read · clipboard_write · screenshot · read_screen (OCR) · lock_screen
 system_info · file_read · file_write · file_delete (Papelera) · file_move · file_list · file_search · open_path
 remember · recall · forget · run_powershell (lista blanca, pide confirmación)</code></pre>

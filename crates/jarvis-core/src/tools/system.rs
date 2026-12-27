@@ -853,6 +853,92 @@ pub(crate) fn scroll(direction: &str, amount: i32) -> Result<String, String> {
     Ok(format!("Scroll hacia {direction} ({amount})."))
 }
 
+/// Trazos `[x1,y1,x2,y2,...]` en 0..1000, limitados en número.
+fn parse_strokes(args: &serde_json::Value) -> Result<Vec<Vec<(i32, i32)>>, String> {
+    let bad = || "strokes debe ser una lista de trazos [x1,y1,x2,y2,...] de 0 a 1000".to_string();
+    let list = args
+        .get("strokes")
+        .and_then(|v| v.as_array())
+        .ok_or_else(bad)?;
+    let mut strokes = Vec::new();
+    let mut total = 0;
+    for stroke in list.iter().take(60) {
+        let numbers = stroke.as_array().ok_or_else(bad)?;
+        if numbers.len() < 4 || numbers.len() % 2 != 0 {
+            return Err(bad());
+        }
+        let mut points = Vec::new();
+        for pair in numbers.chunks(2) {
+            let value = |v: &serde_json::Value| v.as_f64().map(|n| n.clamp(0.0, 1000.0) as i32);
+            points.push((
+                value(&pair[0]).ok_or_else(bad)?,
+                value(&pair[1]).ok_or_else(bad)?,
+            ));
+        }
+        total += points.len();
+        if total > 600 {
+            break;
+        }
+        strokes.push(points);
+    }
+    if strokes.is_empty() {
+        return Err(bad());
+    }
+    Ok(strokes)
+}
+
+/// Arrastra el ratón dentro de la ventana activa, en un cuadrado central.
+pub(crate) fn draw(args: &serde_json::Value, stop: &dyn Fn() -> bool) -> Result<String, String> {
+    use enigo::{Button, Coordinate, Direction, Mouse};
+    let strokes = parse_strokes(args)?;
+    let window = input_window()?.ok_or("Solo disponible en Windows")?;
+    let (left, top, right, bottom) =
+        platform::window_rect(window).ok_or("No se pudo medir la ventana")?;
+    let (w, h) = (right - left, bottom - top);
+    // Fuera quedan la cinta de herramientas, los deslizadores y la barra de estado.
+    let side = (w * 84 / 100).min(h * 64 / 100);
+    let origin = (left + (w - side) / 2, top + h * 55 / 100 - side / 2);
+    let screen = |(x, y): (i32, i32)| (origin.0 + x * side / 1000, origin.1 + y * side / 1000);
+    let mut e = new_enigo()?;
+    let err = |err: enigo::InputError| format!("No se pudo arrastrar: {err}");
+    let check = |(x, y): (i32, i32)| {
+        if stop() {
+            return Err("Detenido mientras dibujaba.".to_string());
+        }
+        if platform::window_at(x, y).map(|w| w.hwnd) != Some(window) {
+            return Err("Otra ventana tapa el lienzo; dejé de dibujar.".to_string());
+        }
+        Ok(())
+    };
+    for stroke in &strokes {
+        let mut from = screen(stroke[0]);
+        check(from)?;
+        e.move_mouse(from.0, from.1, Coordinate::Abs).map_err(err)?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        e.button(Button::Left, Direction::Press).map_err(err)?;
+        // El botón se suelta pase lo que pase.
+        let drawn: Result<(), String> = stroke[1..].iter().try_for_each(|&point| {
+            let to = screen(point);
+            check(to)?;
+            let steps = ((to.0 - from.0).abs().max((to.1 - from.1).abs()) / 12).max(1);
+            for i in 1..=steps {
+                e.move_mouse(
+                    from.0 + (to.0 - from.0) * i / steps,
+                    from.1 + (to.1 - from.1) * i / steps,
+                    Coordinate::Abs,
+                )
+                .map_err(err)?;
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+            from = to;
+            Ok(())
+        });
+        e.button(Button::Left, Direction::Release).map_err(err)?;
+        drawn?;
+    }
+    Ok(format!("Dibujados {} trazos.", strokes.len()))
+}
+
 pub(crate) fn media_key(action: &str) -> Result<String, String> {
     use enigo::{Direction, Key, Keyboard};
     let (key, label) = match action.to_lowercase().as_str() {

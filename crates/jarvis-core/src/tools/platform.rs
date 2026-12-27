@@ -326,6 +326,19 @@ pub fn window_at(x: i32, y: i32) -> Option<WindowCtx> {
 }
 
 /// Centro de una ventana en coordenadas de pantalla.
+/// Izquierda, arriba, derecha y abajo de una ventana.
+pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    #[cfg(windows)]
+    {
+        win::window_rect(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        None
+    }
+}
+
 pub fn window_center(hwnd: isize) -> Option<(i32, i32)> {
     #[cfg(windows)]
     {
@@ -686,6 +699,12 @@ mod win {
             }
         }
         false
+    }
+
+    pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(handle(hwnd), &mut r).ok()? };
+        Some((r.left, r.top, r.right, r.bottom))
     }
 
     pub fn window_center(hwnd: isize) -> Option<(i32, i32)> {

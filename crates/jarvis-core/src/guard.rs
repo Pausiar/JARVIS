@@ -195,7 +195,13 @@ impl Permit {
 pub(crate) fn is_input_tool(tool: &str) -> bool {
     matches!(
         tool,
-        "type_text" | "press_key" | "click_text" | "click_element" | "scroll" | "window_action"
+        "type_text"
+            | "press_key"
+            | "click_text"
+            | "click_element"
+            | "scroll"
+            | "draw"
+            | "window_action"
     )
 }
 
@@ -335,7 +341,7 @@ impl Guard {
 
         if matches!(
             tool,
-            "type_text" | "press_key" | "click_text" | "click_element"
+            "type_text" | "press_key" | "click_text" | "click_element" | "draw"
         ) {
             let target = facts.click.as_ref().and_then(|c| c.window.as_ref());
             if gui::needs_screen_text(facts.window.as_ref())
@@ -570,6 +576,7 @@ fn describe(
                 label.unwrap_or_else(|| arg("text"))
             )
         }
+        "draw" => format!("Dibujar arrastrando el ratón{into}"),
         "click_element" => {
             let label = facts.click.as_ref().map(|c| c.label.clone());
             format!(

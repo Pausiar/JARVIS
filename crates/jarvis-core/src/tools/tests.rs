@@ -384,3 +384,19 @@ fn click_element_goes_through_the_click_rules() {
         guard::UNAVAILABLE
     );
 }
+
+#[test]
+fn dragging_outside_paint_is_confirmed() {
+    let state = Arc::new(State::default());
+    let r = registry(&state, temp_dir("draw"));
+    let args = json!({"strokes": [[0, 0, 10, 10]]});
+    let rule = |process: &str| {
+        *state.window.lock().unwrap() = window(process, "x", 1);
+        guard::rule_of(
+            &r.check("draw", &args, &Taint::default(), Origin::Agent)
+                .decision,
+        )
+    };
+    assert_eq!(rule("mspaint.exe"), "");
+    assert_eq!(rule("notepad.exe"), "arrastre_fuera_de_lienzo");
+}

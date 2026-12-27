@@ -147,3 +147,4 @@ Si encuentras una forma de saltarte una protección, abre un issue en el reposit
 - `ui_snapshot` solo lee nombres, tipos y posiciones; nunca el contenido de los campos, y las contraseñas salen como «campo de contraseña».
 - `click_element` pasa por las mismas reglas de clic que `click_text` (compras, pegar, ventana que cambia).
 - `task_done` es una señal interna del agente: no actúa sobre el equipo.
+- `draw` arrastra sin preguntar solo en Paint; en cualquier otra ventana pide confirmación de riesgo alto. Se detiene si otra ventana tapa el punto.

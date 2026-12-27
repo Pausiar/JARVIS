@@ -132,7 +132,7 @@ Con el instalador, usa `%LOCALAPPDATA%\Programs\JARVIS\jarvis.exe` en lugar de `
 
 ## Herramientas del agente
 
-32 herramientas: `open_app` · `open_url` · `search_web` · `fetch_url` · `list_windows` · `focus_window` · `window_action` · `type_text` · `press_key` · `scroll` · `click_text` (OCR) · `ui_snapshot` · `click_element` · `volume` · `media` · `clipboard_read` · `clipboard_write` · `screenshot` · `read_screen` (OCR) · `lock_screen` · `system_info` · `file_read` · `file_write` · `file_delete` (a la Papelera) · `file_move` · `file_list` · `file_search` · `open_path` · `remember` · `recall` · `forget` · `run_powershell` (lista blanca de cmdlets, con confirmación)
+33 herramientas: `open_app` · `open_url` · `search_web` · `fetch_url` · `list_windows` · `focus_window` · `window_action` · `type_text` · `press_key` · `scroll` · `click_text` (OCR) · `ui_snapshot` · `click_element` · `draw` (Paint) · `volume` · `media` · `clipboard_read` · `clipboard_write` · `screenshot` · `read_screen` (OCR) · `lock_screen` · `system_info` · `file_read` · `file_write` · `file_delete` (a la Papelera) · `file_move` · `file_list` · `file_search` · `open_path` · `remember` · `recall` · `forget` · `run_powershell` (lista blanca de cmdlets, con confirmación)
 
 Cada una pasa por la puerta de seguridad. Lo que no está en la lista se bloquea.
 

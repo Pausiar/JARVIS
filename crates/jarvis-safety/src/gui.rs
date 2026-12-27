@@ -802,6 +802,24 @@ fn base_rules(f: &Facts, cfg: &PolicyCfg) -> Decision {
     d.worst(payment_rules(window, &f.screen, cfg))
 }
 
+/// Arrastrar solo es libre en un programa de dibujo: en otro sitio puede mover
+/// o soltar archivos.
+pub fn classify_draw(f: &Facts, cfg: &PolicyCfg) -> Decision {
+    let d = base_rules(f, cfg);
+    let canvas = f
+        .window
+        .as_ref()
+        .is_some_and(|w| w.process.eq_ignore_ascii_case("mspaint.exe"));
+    if canvas {
+        d
+    } else {
+        d.worst(confirm_high(
+            "arrastre_fuera_de_lienzo",
+            "Arrastrar fuera de Paint puede mover o soltar archivos y elementos.",
+        ))
+    }
+}
+
 /// En un navegador sin pantalla legible no se puede descartar un pago.
 fn blind_browser(window: Option<&WindowCtx>, screen: &ScreenCtx) -> Decision {
     if matches!(screen, ScreenCtx::Unknown) && window.is_some_and(is_browser) {
