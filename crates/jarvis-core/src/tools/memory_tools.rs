@@ -38,7 +38,9 @@ pub fn forget(memory: &Memory, query: &str) -> Result<String, String> {
     let query = query.trim();
     let candidates = memory.forget_candidates(query);
     if candidates.is_empty() {
-        return Ok(format!("No tengo nada guardado que coincida con «{query}», señor."));
+        return Ok(format!(
+            "No tengo nada guardado que coincida con «{query}», señor."
+        ));
     }
     if candidates.len() > MAX_FORGET_MATCHES {
         let list: Vec<String> = candidates

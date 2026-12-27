@@ -47,7 +47,9 @@ pub fn neural_model_dir(models_root: &Path) -> PathBuf {
 }
 
 fn file_ok(path: &Path) -> bool {
-    std::fs::metadata(path).map(|m| m.is_file() && m.len() > 1024).unwrap_or(false)
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && m.len() > 1024)
+        .unwrap_or(false)
 }
 
 /// `true` si todos los archivos del modelo Supertonic 3 están descargados.
@@ -153,7 +155,9 @@ pub fn ensure_neural_model(
                 let _ = std::fs::remove_file(&part);
                 bail!("descarga cancelada");
             }
-            let n = resp.read(&mut buf).with_context(|| format!("descargar {rel}"))?;
+            let n = resp
+                .read(&mut buf)
+                .with_context(|| format!("descargar {rel}"))?;
             if n == 0 {
                 break;
             }
@@ -204,7 +208,13 @@ impl NeuralEngine {
     }
 
     /// Sintetiza `text` y devuelve PCM mono f32 a `sample_rate()`. Bloqueante.
-    pub fn synthesize(&self, text: &str, voice: &str, speed: f32, language: &str) -> Result<Vec<f32>> {
+    pub fn synthesize(
+        &self,
+        text: &str,
+        voice: &str,
+        speed: f32,
+        language: &str,
+    ) -> Result<Vec<f32>> {
         let voice = normalize_neural_voice(voice);
         let lang = neural_language(language);
         let speed = speed.clamp(0.6, 1.8);
@@ -365,7 +375,10 @@ impl AudioPlayer {
                 build_out!(i32, |v| (v.clamp(-1.0, 1.0) as f64 * 2147483647.0) as i32)
             }
             SampleFormat::U32 => {
-                build_out!(u32, |v| ((v.clamp(-1.0, 1.0) as f64 * 0.5 + 0.5) * 4294967295.0) as u32)
+                build_out!(
+                    u32,
+                    |v| ((v.clamp(-1.0, 1.0) as f64 * 0.5 + 0.5) * 4294967295.0) as u32
+                )
             }
             SampleFormat::I64 => build_out!(i64, |v| {
                 (v.clamp(-1.0, 1.0) as f64 * 9223372036854775000.0) as i64
@@ -450,7 +463,10 @@ mod tests {
         assert_eq!(normalize_neural_voice("m1"), "M1");
         assert_eq!(normalize_neural_voice(" F4 "), "F4");
         assert_eq!(normalize_neural_voice(""), DEFAULT_NEURAL_VOICE);
-        assert_eq!(normalize_neural_voice("Microsoft Pablo"), DEFAULT_NEURAL_VOICE);
+        assert_eq!(
+            normalize_neural_voice("Microsoft Pablo"),
+            DEFAULT_NEURAL_VOICE
+        );
         assert_eq!(neural_language("es"), "es");
         assert_eq!(neural_language("ES"), "es");
         assert_eq!(neural_language("ca"), "na");

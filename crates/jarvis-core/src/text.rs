@@ -92,8 +92,24 @@ pub fn for_speech(s: &str) -> String {
 
 /// Nombres de la semana (0 = lunes) en español o inglés.
 pub fn weekday_name(lang: &str, index_from_monday: u32) -> &'static str {
-    const ES: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
-    const EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    const ES: [&str; 7] = [
+        "lunes",
+        "martes",
+        "miércoles",
+        "jueves",
+        "viernes",
+        "sábado",
+        "domingo",
+    ];
+    const EN: [&str; 7] = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ];
     let idx = (index_from_monday as usize).min(6);
     if lang.to_lowercase().starts_with("en") {
         EN[idx]
@@ -105,12 +121,32 @@ pub fn weekday_name(lang: &str, index_from_monday: u32) -> &'static str {
 /// Nombre del mes (1 = enero) en español o inglés.
 pub fn month_name(lang: &str, month_1_to_12: u32) -> &'static str {
     const ES: [&str; 12] = [
-        "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
-        "septiembre", "octubre", "noviembre", "diciembre",
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
     ];
     const EN: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June", "July", "August",
-        "September", "October", "November", "December",
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
     ];
     let idx = (month_1_to_12.saturating_sub(1) as usize).min(11);
     if lang.to_lowercase().starts_with("en") {
@@ -198,7 +234,10 @@ mod tests {
         assert_eq!(normalize_command("Silencio."), "silencio");
         assert_eq!(normalize_command("¿Qué hora es?"), "que hora es");
         assert_eq!(normalize_command(" ¡Gracias! "), "gracias");
-        assert_eq!(normalize_command("¿a qué hora juega el Madrid?"), "a que hora juega el madrid");
+        assert_eq!(
+            normalize_command("¿a qué hora juega el Madrid?"),
+            "a que hora juega el madrid"
+        );
         assert_eq!(normalize_command("pon 3,5 cosas"), "pon 3,5 cosas");
     }
 

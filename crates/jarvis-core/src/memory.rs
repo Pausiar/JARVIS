@@ -141,12 +141,11 @@ impl Memory {
     /// Últimos `limit` mensajes en orden cronológico.
     pub fn recent_messages(&self, limit: usize) -> Vec<(String, String)> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = match conn.prepare(
-            "SELECT role, content FROM messages ORDER BY id DESC LIMIT ?1",
-        ) {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
+        let mut stmt =
+            match conn.prepare("SELECT role, content FROM messages ORDER BY id DESC LIMIT ?1") {
+                Ok(s) => s,
+                Err(_) => return Vec::new(),
+            };
         let rows = stmt.query_map(params![limit as i64], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         });

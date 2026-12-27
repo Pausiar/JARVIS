@@ -79,9 +79,7 @@ fn recognize_inner(path: &Path, lang: &str) -> Result<Vec<OcrLine>, String> {
             .join()
             .map_err(|e| format!("OCR fallido: {e}"))?;
 
-        let lines_vec = result
-            .Lines()
-            .map_err(|e| format!("OCR sin líneas: {e}"))?;
+        let lines_vec = result.Lines().map_err(|e| format!("OCR sin líneas: {e}"))?;
         let count = lines_vec.Size().unwrap_or(0);
         let mut out = Vec::with_capacity(count as usize);
         for i in 0..count {

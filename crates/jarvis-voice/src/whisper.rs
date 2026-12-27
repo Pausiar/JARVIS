@@ -8,7 +8,9 @@
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
 /// (repositorio HF, archivo, carpeta)
 fn model_spec(model: &str) -> (&'static str, &'static str, &'static str) {
@@ -66,7 +68,8 @@ fn ensure_model(
             .with_context(|| format!("Error HTTP descargando {url}"))?;
         let tmp = dest.with_extension("part");
         let mut f = std::fs::File::create(&tmp)?;
-        std::io::copy(&mut resp, &mut f).with_context(|| format!("Descarga de {file} interrumpida"))?;
+        std::io::copy(&mut resp, &mut f)
+            .with_context(|| format!("Descarga de {file} interrumpida"))?;
         drop(f);
         std::fs::rename(&tmp, &dest)?;
     }

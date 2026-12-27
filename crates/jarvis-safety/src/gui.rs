@@ -243,10 +243,7 @@ fn window_rules(window: &WindowCtx) -> Decision {
     if window.is_self {
         return Decision::block("ventana_propia", "No manejo la ventana del propio JARVIS.");
     }
-    if w.is(TERMINAL_PROCESSES)
-        || TERMINAL_CLASSES.contains(&w.class.as_str())
-        || w.interpreter()
-    {
+    if w.is(TERMINAL_PROCESSES) || TERMINAL_CLASSES.contains(&w.class.as_str()) || w.interpreter() {
         return Decision::block("terminal", "No escribo ni hago clic en terminales.");
     }
     if devtools(window) {
@@ -619,9 +616,8 @@ fn label_rules(label: &str) -> Decision {
                 "archivo" | "archivos" | "file" | "files" | "datos" | "data" | "fotos" | "photos"
             )
         });
-    let mentions = words.len() >= 3
-        && purchase
-        && matched.iter().all(|p| matches!(*p, "pagar" | "comprar"));
+    let mentions =
+        words.len() >= 3 && purchase && matched.iter().all(|p| matches!(*p, "pagar" | "comprar"));
     if !always
         && (matches!(joined.as_str(), "suscribirse" | "subscribe") || transfer_files || mentions)
     {
@@ -989,8 +985,7 @@ pub fn classify_keys(combo: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
     }
     let text_field = window.and_then(|w| w.focused_is_text) == Some(true);
     if w.dialog() {
-        let mnemonic = plain
-            && ((character && c.mods.contains("alt")) || (typing && !text_field));
+        let mnemonic = plain && ((character && c.mods.contains("alt")) || (typing && !text_field));
         if enter || mnemonic {
             d = d.worst(confirm_high("dialogo", "Aceptar un cuadro de diálogo."));
         }
@@ -1049,12 +1044,10 @@ fn explorer_safe(c: &Combo) -> bool {
 
 /// Atajos de compilar, ejecutar o depurar en editores e IDE.
 fn runs_code(c: &Combo) -> bool {
-    let function = c.keys.iter().any(|k| {
-        matches!(
-            k.as_str(),
-            "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11"
-        )
-    });
+    let function = c
+        .keys
+        .iter()
+        .any(|k| matches!(k.as_str(), "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11"));
     function
         || (c.mods.contains("ctrl") && c.mods.contains("shift") && (c.has("b") || c.has("r")))
         || (c.mods.contains("ctrl") && c.mods.contains("alt") && (c.has("n") || c.has("r")))
@@ -1133,9 +1126,11 @@ pub fn is_paste_combo(combo: &str) -> bool {
 /// Etiquetas de menú o botón que pegan el portapapeles.
 pub fn is_paste_label(label: &str) -> bool {
     let t = padded(label);
-    ["pegar", "paste", "enganxar", "coller", "einfugen", "colar", "incolla"]
-        .iter()
-        .any(|p| has_phrase(&t, p))
+    [
+        "pegar", "paste", "enganxar", "coller", "einfugen", "colar", "incolla",
+    ]
+    .iter()
+    .any(|p| has_phrase(&t, p))
 }
 
 /// Si la política necesita el texto en pantalla para esta ventana (navegadores,
@@ -1162,7 +1157,10 @@ pub fn classify_clipboard(text: &str) -> Decision {
         return Decision::block("iban", "No copio cuentas bancarias (IBAN).");
     }
     if crate::redact::redact(text) != text {
-        return confirm_high("secreto", "El texto parece contener una clave o contraseña.");
+        return confirm_high(
+            "secreto",
+            "El texto parece contener una clave o contraseña.",
+        );
     }
     Decision::Allow
 }
@@ -1238,7 +1236,10 @@ pub fn classify_text(text: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
         return Decision::block("iban", "No escribo cuentas bancarias (IBAN).");
     }
     if f.taint.completes_card(text) {
-        return Decision::block("tarjeta", "No escribo números de tarjeta, tampoco por partes.");
+        return Decision::block(
+            "tarjeta",
+            "No escribo números de tarjeta, tampoco por partes.",
+        );
     }
     let mut d = base_rules(f, cfg);
     let Some(window) = f.window.as_ref() else {
@@ -1299,12 +1300,10 @@ pub fn classify_text(text: &str, f: &Facts, cfg: &PolicyCfg) -> Decision {
         && window.focused_is_text != Some(true)
         && text.split(['\n', '\r']).any(|l| l.starts_with(' '))
     {
-        d = d
-            .worst(classify_keys("space", f, cfg))
-            .worst(confirm_high(
-                "espacio_activa",
-                "Un espacio al principio puede pulsar el botón enfocado.",
-            ));
+        d = d.worst(classify_keys("space", f, cfg)).worst(confirm_high(
+            "espacio_activa",
+            "Un espacio al principio puede pulsar el botón enfocado.",
+        ));
     }
     if is_browser(window) {
         if let Some(url) = typed_url(text) {
@@ -1355,7 +1354,10 @@ pub fn classify_click(f: &Facts, cfg: &PolicyCfg) -> Decision {
     for raw in labels {
         // Fuera de navegadores y tiendas un precio suelto suele ser un dato.
         if price_only(raw) && !shop {
-            d = d.worst(confirm_high("posible_compra", "Es un precio; podría comprar."));
+            d = d.worst(confirm_high(
+                "posible_compra",
+                "Es un precio; podría comprar.",
+            ));
         } else {
             d = d.worst(label_rules(raw));
         }
@@ -1374,14 +1376,7 @@ pub fn classify_click(f: &Facts, cfg: &PolicyCfg) -> Decision {
             if matches!(label.trim(), "si" | "yes" | "ok" | "continuar") {
                 d = d.worst(confirm_high("dialogo", "Aceptar un cuadro de diálogo."));
             }
-            if any(&[
-                "guardar",
-                "save",
-                "reemplazar",
-                "replace",
-                "abrir",
-                "open",
-            ]) {
+            if any(&["guardar", "save", "reemplazar", "replace", "abrir", "open"]) {
                 d = d.worst(confirm_high(
                     "dialogo_archivo",
                     "Guardar, reemplazar o abrir un archivo.",

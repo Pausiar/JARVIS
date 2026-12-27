@@ -158,7 +158,9 @@ fn load_neural(
                 Ok(player) => {
                     let name = player.device_name().to_string();
                     tracing::info!("Voz neuronal lista (Supertonic 3, {sr} Hz, altavoz: {name})");
-                    on_status(format!("Voz neuronal lista (Supertonic 3 · altavoz: {name})."));
+                    on_status(format!(
+                        "Voz neuronal lista (Supertonic 3 · altavoz: {name})."
+                    ));
                     NeuralState::Ready(Box::new(NeuralRuntime { engine, player }))
                 }
                 Err(e) => {
@@ -367,10 +369,7 @@ impl SystemEngine {
                 .or_else(|| {
                     voices.iter().find(|v| {
                         !lang.is_empty()
-                            && v.language()
-                                .to_string()
-                                .to_lowercase()
-                                .starts_with(&lang)
+                            && v.language().to_string().to_lowercase().starts_with(&lang)
                     })
                 })
                 .or_else(|| {

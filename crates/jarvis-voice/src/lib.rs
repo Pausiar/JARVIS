@@ -9,8 +9,8 @@ pub mod whisper;
 
 pub use audio::{spawn_capture, Resampler};
 pub use neural::{
-    ensure_neural_model, neural_model_present, normalize_neural_voice, AudioPlayer,
-    NeuralEngine, DEFAULT_NEURAL_VOICE, NEURAL_VOICES,
+    ensure_neural_model, neural_model_present, normalize_neural_voice, AudioPlayer, NeuralEngine,
+    DEFAULT_NEURAL_VOICE, NEURAL_VOICES,
 };
 pub use tts::{spawn_tts, TtsHandle, TtsSettings};
 pub use vad::{Segmenter, VadConfig, VadEvent, FRAME_SAMPLES, SAMPLE_RATE};

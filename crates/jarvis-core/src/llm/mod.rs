@@ -47,13 +47,28 @@ pub struct ChatMessage {
 
 impl ChatMessage {
     pub fn system(content: impl Into<String>) -> Self {
-        Self { role: Role::System, content: content.into(), tool_calls: vec![], tool_call_id: None }
+        Self {
+            role: Role::System,
+            content: content.into(),
+            tool_calls: vec![],
+            tool_call_id: None,
+        }
     }
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: Role::User, content: content.into(), tool_calls: vec![], tool_call_id: None }
+        Self {
+            role: Role::User,
+            content: content.into(),
+            tool_calls: vec![],
+            tool_call_id: None,
+        }
     }
     pub fn assistant(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
-        Self { role: Role::Assistant, content: content.into(), tool_calls, tool_call_id: None }
+        Self {
+            role: Role::Assistant,
+            content: content.into(),
+            tool_calls,
+            tool_call_id: None,
+        }
     }
     pub fn tool(call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
@@ -234,7 +249,10 @@ impl Router {
             if cancel.load(Ordering::Relaxed) {
                 return Err(LlmError::Cancelled);
             }
-            match self.try_provider(provider, messages, tools, &tracked, cancel).await {
+            match self
+                .try_provider(provider, messages, tools, &tracked, cancel)
+                .await
+            {
                 Ok(turn) => return Ok(turn),
                 Err(e @ (LlmError::Cancelled | LlmError::Truncated(_))) => return Err(e),
                 Err(e) => {
@@ -424,9 +442,9 @@ impl Router {
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            let has_model = models.iter().any(|m| {
-                                m == &p.model || m.starts_with(&format!("{}:", p.model))
-                            });
+                            let has_model = models
+                                .iter()
+                                .any(|m| m == &p.model || m.starts_with(&format!("{}:", p.model)));
                             out.push(ProviderStatus {
                                 label,
                                 available: has_model,
@@ -502,7 +520,11 @@ async fn guarded<F: Future>(
 
 /// `Retry-After` en segundos o como fecha HTTP.
 fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
     if let Ok(secs) = value.parse::<u64>() {
         return Some(Duration::from_secs(secs));
     }
@@ -570,7 +592,11 @@ struct Visible<'a> {
 
 impl<'a> Visible<'a> {
     fn new(on_delta: &'a (dyn Fn(&str) + Send + Sync)) -> Self {
-        Self { on_delta, held: String::new(), any: false }
+        Self {
+            on_delta,
+            held: String::new(),
+            any: false,
+        }
     }
 
     fn push(&mut self, text: &str) {
@@ -606,9 +632,12 @@ fn build_turn(
         ))
     };
     if truncated {
-        let bad = calls
-            .iter()
-            .find(|c| !matches!(serde_json::from_str::<Value>(&c.arguments), Ok(Value::Object(_))));
+        let bad = calls.iter().find(|c| {
+            !matches!(
+                serde_json::from_str::<Value>(&c.arguments),
+                Ok(Value::Object(_))
+            )
+        });
         if let Some(c) = bad {
             return Err(cut(&format!("argumentos de «{}»", c.name)));
         }
@@ -644,7 +673,11 @@ fn build_turn(
                 LlmError::Http(format!(
                     "{} solo devolvió razonamiento, sin respuesta{}",
                     provider.label,
-                    if truncated { " (límite de tokens agotado)" } else { "" }
+                    if truncated {
+                        " (límite de tokens agotado)"
+                    } else {
+                        ""
+                    }
                 ))
             } else {
                 LlmError::Empty(provider.label.clone())
@@ -776,7 +809,10 @@ impl SseAccum {
 
     fn feed_call(&mut self, tc: &Value) {
         let index = tc.get("index").and_then(Value::as_u64);
-        let id = tc.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let id = tc
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
         let func = tc.get("function");
         let name = func
             .and_then(|f| f.get("name"))
@@ -793,9 +829,11 @@ impl SseAccum {
                 .iter()
                 .rposition(|s| s.index == index)
                 .filter(|&i| !differs(&self.calls[i]))
-        } else if let Some(i) =
-            id.and_then(|id| self.calls.iter().position(|s| s.server_id.as_deref() == Some(id)))
-        {
+        } else if let Some(i) = id.and_then(|id| {
+            self.calls
+                .iter()
+                .position(|s| s.server_id.as_deref() == Some(id))
+        }) {
             Some(i)
         } else {
             // Sin índice: continúa la última salvo que empiece otra.
@@ -842,14 +880,16 @@ impl SseAccum {
 }
 
 fn has_reasoning(v: &Value) -> bool {
-    ["reasoning_content", "reasoning"]
-        .iter()
-        .any(|k| v.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty()))
+    ["reasoning_content", "reasoning"].iter().any(|k| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    })
 }
 
 fn parse_full_response(text: &str) -> Result<SseAccum, LlmError> {
-    let v: Value = serde_json::from_str(text)
-        .map_err(|e| LlmError::Http(format!("JSON no válido ({e})")))?;
+    let v: Value =
+        serde_json::from_str(text).map_err(|e| LlmError::Http(format!("JSON no válido ({e})")))?;
     if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
         return Err(LlmError::Http(err.to_string()));
     }
@@ -926,7 +966,14 @@ mod tests {
     fn serializes_tool_messages() {
         let msgs = vec![
             ChatMessage::user("hola"),
-            ChatMessage::assistant("", vec![ToolCall { id: "c1".into(), name: "open_app".into(), arguments: "{}".into() }]),
+            ChatMessage::assistant(
+                "",
+                vec![ToolCall {
+                    id: "c1".into(),
+                    name: "open_app".into(),
+                    arguments: "{}".into(),
+                }],
+            ),
             ChatMessage::tool("c1", "ok"),
         ];
         let j = messages_to_json(&msgs);
@@ -981,18 +1028,29 @@ mod tests {
     fn nvidia_nemotron_and_qwen_disable_thinking() {
         let mut cfg = Config::default();
         cfg.nvidia_api_key = "nvapi-test".into();
-        for model in [crate::config::NVIDIA_DEFAULT_MODEL, "qwen/qwen4-35b-a3b", "qwen/qwen3.5-122b"] {
+        for model in [
+            crate::config::NVIDIA_DEFAULT_MODEL,
+            "qwen/qwen4-35b-a3b",
+            "qwen/qwen3.5-122b",
+        ] {
             cfg.nvidia_model = model.into();
             let p = build_providers(&cfg);
             let t = thinking_params(&p[0].kind, &p[0].model, "off");
             let body = chat_request_body(&p[0], &[], &[], 0.4, t, 4096);
-            assert_eq!(body["chat_template_kwargs"]["enable_thinking"], json!(false), "{model}");
+            assert_eq!(
+                body["chat_template_kwargs"]["enable_thinking"],
+                json!(false),
+                "{model}"
+            );
             assert_eq!(body["max_tokens"], 4096);
         }
         let nim = ProviderKind::Nvidia;
         assert!(thinking_params(&nim, "meta/llama-3.3-70b-instruct", "off").is_none());
         assert!(thinking_params(&nim, "qwen/qwen4-35b-a3b", "auto").is_none());
-        assert_eq!(thinking_params(&nim, "qwen/qwen4-35b-a3b", "on").unwrap()["enable_thinking"], true);
+        assert_eq!(
+            thinking_params(&nim, "qwen/qwen4-35b-a3b", "on").unwrap()["enable_thinking"],
+            true
+        );
         assert!(thinking_params(&ProviderKind::Github, "qwen4", "off").is_none());
     }
 
@@ -1007,7 +1065,12 @@ mod tests {
     }
 
     fn reply(status: &'static str, headers: &'static str, body: &str) -> Reply {
-        Reply { status, headers, chunks: vec![(0, body.to_string())], hold_ms: 0 }
+        Reply {
+            status,
+            headers,
+            chunks: vec![(0, body.to_string())],
+            hold_ms: 0,
+        }
     }
 
     fn sse(events: &[Value]) -> Reply {
@@ -1028,12 +1091,17 @@ mod tests {
     fn mock(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+        let url = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         std::thread::spawn(move || {
             for r in replies {
-                let Ok((mut sock, _)) = listener.accept() else { return };
+                let Ok((mut sock, _)) = listener.accept() else {
+                    return;
+                };
                 let mut reader = BufReader::new(sock.try_clone().unwrap());
                 let mut len = 0;
                 loop {
@@ -1047,9 +1115,14 @@ mod tests {
                 }
                 let mut body = vec![0; len];
                 reader.read_exact(&mut body).unwrap();
-                log.lock().unwrap().push(String::from_utf8_lossy(&body).into_owned());
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&body).into_owned());
                 std::thread::spawn(move || {
-                    let head = format!("HTTP/1.1 {}\r\n{}Connection: close\r\n\r\n", r.status, r.headers);
+                    let head = format!(
+                        "HTTP/1.1 {}\r\n{}Connection: close\r\n\r\n",
+                        r.status, r.headers
+                    );
                     let mut head = Some(head);
                     for (wait, data) in r.chunks {
                         std::thread::sleep(Duration::from_millis(wait));
@@ -1083,14 +1156,21 @@ mod tests {
     }
 
     fn tools() -> Vec<Value> {
-        vec![json!({"type":"function","function":{"name":"volume","parameters":{
-            "type":"object","properties":{"level":{"type":"integer"}},"required":["level"]}}})]
+        vec![
+            json!({"type":"function","function":{"name":"volume","parameters":{
+            "type":"object","properties":{"level":{"type":"integer"}},"required":["level"]}}}),
+        ]
     }
 
-    async fn run(r: &Router, cancel: &Arc<AtomicBool>) -> (Result<AssistantTurn, LlmError>, String) {
+    async fn run(
+        r: &Router,
+        cancel: &Arc<AtomicBool>,
+    ) -> (Result<AssistantTurn, LlmError>, String) {
         let out = Mutex::new(String::new());
         let on = |d: &str| out.lock().unwrap().push_str(d);
-        let res = r.chat_stream(&[ChatMessage::user("hola")], &tools(), &on, cancel).await;
+        let res = r
+            .chat_stream(&[ChatMessage::user("hola")], &tools(), &on, cancel)
+            .await;
         (res, out.into_inner().unwrap())
     }
 
@@ -1102,7 +1182,11 @@ mod tests {
     async fn retries_without_rejected_thinking_param_and_remembers() {
         let ok = || sse(&[delta(json!({"content":"Hola"})), finish("stop")]);
         let (url, seen) = mock(vec![
-            reply("400 Bad Request", "", r#"{"error":"chat_template_kwargs not supported"}"#),
+            reply(
+                "400 Bad Request",
+                "",
+                r#"{"error":"chat_template_kwargs not supported"}"#,
+            ),
             ok(),
             ok(),
         ]);
@@ -1177,7 +1261,9 @@ mod tests {
     #[tokio::test]
     async fn truncated_arguments_are_a_clear_error() {
         let (url, _) = mock(vec![sse(&[
-            delta(json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"volume","arguments":"{\"lev"}}]})),
+            delta(
+                json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"volume","arguments":"{\"lev"}}]}),
+            ),
             finish("length"),
         ])]);
         let err = run(&router(&[&url]), &flag()).await.0.unwrap_err();
@@ -1187,7 +1273,10 @@ mod tests {
 
     #[tokio::test]
     async fn reasoning_only_is_an_error_not_a_panic() {
-        let (url, _) = mock(vec![sse(&[delta(json!({"reasoning_content":"mmm"})), finish("length")])]);
+        let (url, _) = mock(vec![sse(&[
+            delta(json!({"reasoning_content":"mmm"})),
+            finish("length"),
+        ])]);
         let err = run(&router(&[&url]), &flag()).await.0.unwrap_err();
         assert!(err.to_string().contains("razonamiento"), "{err}");
     }
@@ -1197,7 +1286,9 @@ mod tests {
         let (url, _) = mock(vec![sse(&[
             delta(json!({"content":"<think>a ver</th"})),
             delta(json!({"content":"ink>Voy.<tool_"})),
-            delta(json!({"content":"call><function=volume><parameter=level>30</parameter></function></tool_call>"})),
+            delta(
+                json!({"content":"call><function=volume><parameter=level>30</parameter></function></tool_call>"}),
+            ),
             finish("stop"),
         ])]);
         let (res, out) = run(&router(&[&url]), &flag()).await;
@@ -1216,7 +1307,8 @@ mod tests {
             json!({"id":"x2","function":{"name":"volume","arguments":"{}"}}),
             json!({"function":{"name":"volume","arguments":"{\"level\":1}"}}),
         ] {
-            acc.feed_line(&format!("data: {}", delta(json!({"tool_calls":[tc]})))).unwrap();
+            acc.feed_line(&format!("data: {}", delta(json!({"tool_calls":[tc]}))))
+                .unwrap();
         }
         let (_, calls) = acc.finish();
         let args: Vec<&str> = calls.iter().map(|c| c.arguments.as_str()).collect();

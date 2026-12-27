@@ -13,45 +13,105 @@ use chrono::{Datelike, Local, Timelike};
 use serde_json::json;
 
 const GREETINGS: &[&str] = &[
-    "hola", "buenas", "buenos dias", "buenas tardes", "buenas noches", "hey", "ey",
-    "que tal", "como estas", "que tal estas", "hola que tal",
+    "hola",
+    "buenas",
+    "buenos dias",
+    "buenas tardes",
+    "buenas noches",
+    "hey",
+    "ey",
+    "que tal",
+    "como estas",
+    "que tal estas",
+    "hola que tal",
 ];
 const FAREWELLS: &[&str] = &[
-    "adios", "hasta luego", "hasta pronto", "chao", "chau", "bye", "goodbye",
-    "nos vemos", "me voy", "hasta manana",
+    "adios",
+    "hasta luego",
+    "hasta pronto",
+    "chao",
+    "chau",
+    "bye",
+    "goodbye",
+    "nos vemos",
+    "me voy",
+    "hasta manana",
 ];
 const THANKS: &[&str] = &["gracias", "muchas gracias", "thanks", "thank you"];
 const IDENTITY: &[&str] = &["quien eres", "como te llamas", "que eres", "who are you"];
 const TIME: &[&str] = &[
-    "que hora es", "que hora son", "que hora es ahora", "dime la hora", "me dices la hora",
+    "que hora es",
+    "que hora son",
+    "que hora es ahora",
+    "dime la hora",
+    "me dices la hora",
     "what time is it",
 ];
 const DATE: &[&str] = &[
-    "que dia es", "que dia es hoy", "que fecha es", "que fecha es hoy", "que fecha hoy",
-    "fecha de hoy", "dia de hoy", "what day is it", "what date is it",
+    "que dia es",
+    "que dia es hoy",
+    "que fecha es",
+    "que fecha es hoy",
+    "que fecha hoy",
+    "fecha de hoy",
+    "dia de hoy",
+    "what day is it",
+    "what date is it",
 ];
 const VOLUME_UP: &[&str] = &[
-    "sube el volumen", "sube volumen", "subir el volumen", "sube un poco el volumen",
-    "mas volumen", "pon mas volumen", "turn up the volume", "turn up volume",
+    "sube el volumen",
+    "sube volumen",
+    "subir el volumen",
+    "sube un poco el volumen",
+    "mas volumen",
+    "pon mas volumen",
+    "turn up the volume",
+    "turn up volume",
 ];
 const VOLUME_DOWN: &[&str] = &[
-    "baja el volumen", "bajar el volumen", "baja un poco el volumen", "menos volumen",
-    "pon menos volumen", "turn down the volume", "turn down volume",
+    "baja el volumen",
+    "bajar el volumen",
+    "baja un poco el volumen",
+    "menos volumen",
+    "pon menos volumen",
+    "turn down the volume",
+    "turn down volume",
 ];
 const MUTE: &[&str] = &[
-    "silencia", "silencio", "silencia el equipo", "silencia el sonido", "quita el sonido",
-    "mutea", "mute",
+    "silencia",
+    "silencio",
+    "silencia el equipo",
+    "silencia el sonido",
+    "quita el sonido",
+    "mutea",
+    "mute",
 ];
 const UNMUTE: &[&str] = &["quita el silencio", "activa el sonido", "unmute"];
 const SCREENSHOT: &[&str] = &[
-    "captura", "screenshot", "captura de pantalla", "haz una captura",
-    "haz una captura de pantalla", "toma una captura", "toma una captura de pantalla",
+    "captura",
+    "screenshot",
+    "captura de pantalla",
+    "haz una captura",
+    "haz una captura de pantalla",
+    "toma una captura",
+    "toma una captura de pantalla",
 ];
 const LOCK: &[&str] = &[
-    "bloquea el equipo", "bloquea el pc", "bloquea el ordenador", "bloquea el portatil",
-    "bloquea la pantalla", "bloquea la sesion", "bloquear el equipo", "bloquear el pc",
-    "bloquear el ordenador", "bloquear el portatil", "bloquear la pantalla",
-    "bloquear la sesion", "lock the screen", "lock screen", "lock the pc",
+    "bloquea el equipo",
+    "bloquea el pc",
+    "bloquea el ordenador",
+    "bloquea el portatil",
+    "bloquea la pantalla",
+    "bloquea la sesion",
+    "bloquear el equipo",
+    "bloquear el pc",
+    "bloquear el ordenador",
+    "bloquear el portatil",
+    "bloquear la pantalla",
+    "bloquear la sesion",
+    "lock the screen",
+    "lock screen",
+    "lock the pc",
     "lock the computer",
 ];
 
@@ -81,7 +141,12 @@ enum Cmd {
     Lock,
 }
 
-pub fn try_handle(input: &str, tools: &ToolRegistry, memory: &Memory, cfg: &Config) -> Option<String> {
+pub fn try_handle(
+    input: &str,
+    tools: &ToolRegistry,
+    memory: &Memory,
+    cfg: &Config,
+) -> Option<String> {
     let raw = input.trim();
     if raw.is_empty() {
         return None;
@@ -206,7 +271,9 @@ fn volume_set(norm: &str) -> Option<i64> {
 
 /// Quita un «por favor» final: no cambia la orden.
 fn strip_polite(norm: &str) -> &str {
-    norm.strip_suffix(" por favor").map(str::trim_end).unwrap_or(norm)
+    norm.strip_suffix(" por favor")
+        .map(str::trim_end)
+        .unwrap_or(norm)
 }
 
 fn time_text() -> String {
@@ -261,7 +328,10 @@ mod tests {
         let mem = Memory::open_in_memory().unwrap();
         let cfg = Config::default();
         let time = try_handle("¿Qué hora es?", &tools, &mem, &cfg).unwrap();
-        assert!(time.starts_with("Son las") || time.starts_with("Es la"), "{time}");
+        assert!(
+            time.starts_with("Son las") || time.starts_with("Es la"),
+            "{time}"
+        );
         let date = try_handle("Jarvis, ¿qué día es hoy?", &tools, &mem, &cfg).unwrap();
         assert!(date.starts_with("Hoy es"), "{date}");
     }
@@ -296,7 +366,13 @@ mod tests {
         let tools = registry();
         let mem = Memory::open_in_memory().unwrap();
         let cfg = Config::default();
-        for f in ["Vivo en Madrid", "Trabajo con Rust", "Me gusta el café", "Tengo un perro", "Mi color es azul"] {
+        for f in [
+            "Vivo en Madrid",
+            "Trabajo con Rust",
+            "Me gusta el café",
+            "Tengo un perro",
+            "Mi color es azul",
+        ] {
             mem.remember(f);
         }
         assert!(try_handle("olvida que yo", &tools, &mem, &cfg).is_some());
@@ -328,8 +404,14 @@ mod tests {
     #[test]
     fn regression_sube_volumen_al_40_is_set_not_up() {
         assert_eq!(classify("sube el volumen al 40"), Some(Cmd::VolumeSet(40)));
-        assert_eq!(classify(strip_polite("pon el volumen al 50 por favor")), Some(Cmd::VolumeSet(50)));
-        assert_eq!(classify("sube el volumen al 40 %"), Some(Cmd::VolumeSet(40)));
+        assert_eq!(
+            classify(strip_polite("pon el volumen al 50 por favor")),
+            Some(Cmd::VolumeSet(50))
+        );
+        assert_eq!(
+            classify("sube el volumen al 40 %"),
+            Some(Cmd::VolumeSet(40))
+        );
         // Fuera de rango o con cola: no es una orden local.
         assert_eq!(classify("sube el volumen al 140"), None);
         assert_eq!(classify("sube el volumen al 40 y pon la radio"), None);
@@ -344,16 +426,34 @@ mod tests {
         // Antes devolvía la hora por contener «hora es».
         assert!(try_handle("¿A qué hora juega el Madrid?", &tools, &mem, &cfg).is_none());
         // Antes bloqueaba el PC por contener «bloquea» y «pantalla».
-        assert!(try_handle("¿Cómo desbloquear la pantalla del móvil?", &tools, &mem, &cfg).is_none());
+        assert!(try_handle(
+            "¿Cómo desbloquear la pantalla del móvil?",
+            &tools,
+            &mem,
+            &cfg
+        )
+        .is_none());
         assert_eq!(classify("como desbloquear la pantalla del movil"), None);
         assert_eq!(classify("bloquea la pantalla"), Some(Cmd::Lock));
     }
 
     #[test]
     fn regression_whisper_punctuation_matches() {
-        assert_eq!(classify(strip_polite(&normalize_command("Silencio."))), Some(Cmd::Mute));
-        assert_eq!(classify(strip_polite(&normalize_command("Gracias."))), Some(Cmd::Thanks));
-        assert_eq!(classify(strip_polite(&normalize_command("¿Qué hora es?"))), Some(Cmd::Time));
-        assert_eq!(classify(strip_polite(&normalize_command("¡Bloquea la pantalla!"))), Some(Cmd::Lock));
+        assert_eq!(
+            classify(strip_polite(&normalize_command("Silencio."))),
+            Some(Cmd::Mute)
+        );
+        assert_eq!(
+            classify(strip_polite(&normalize_command("Gracias."))),
+            Some(Cmd::Thanks)
+        );
+        assert_eq!(
+            classify(strip_polite(&normalize_command("¿Qué hora es?"))),
+            Some(Cmd::Time)
+        );
+        assert_eq!(
+            classify(strip_polite(&normalize_command("¡Bloquea la pantalla!"))),
+            Some(Cmd::Lock)
+        );
     }
 }

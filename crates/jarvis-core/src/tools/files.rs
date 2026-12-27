@@ -27,8 +27,8 @@ fn next_id() -> String {
 
 pub fn file_read(dirs: &KnownDirs, path: &str, offset: usize) -> Result<String, String> {
     let path = resolve_path(path, dirs)?;
-    let meta = fs::metadata(&path)
-        .map_err(|e| format!("No se pudo abrir '{}': {e}", path.display()))?;
+    let meta =
+        fs::metadata(&path).map_err(|e| format!("No se pudo abrir '{}': {e}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("'{}' no es un archivo", path.display()));
     }
@@ -54,7 +54,9 @@ pub fn file_read(dirs: &KnownDirs, path: &str, offset: usize) -> Result<String, 
     } else {
         "; fin del archivo".to_string()
     };
-    Ok(format!("[caracteres {offset}-{end} de {total}{more}]\n{page}"))
+    Ok(format!(
+        "[caracteres {offset}-{end} de {total}{more}]\n{page}"
+    ))
 }
 
 /// Copia de seguridad de un archivo antes de sustituirlo.
@@ -63,9 +65,8 @@ pub fn backup(backups: &Path, file: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("No se pudo crear la carpeta de copias: {e}"))?;
     let name = file.file_name().ok_or("Ruta sin nombre de archivo")?;
     let target = backups.join(format!("{}_{}", next_id(), name.to_string_lossy()));
-    fs::copy(file, &target).map_err(|e| {
-        format!("No se pudo hacer copia de seguridad; no se ha cambiado nada: {e}")
-    })?;
+    fs::copy(file, &target)
+        .map_err(|e| format!("No se pudo hacer copia de seguridad; no se ha cambiado nada: {e}"))?;
     Ok(target)
 }
 
@@ -160,12 +161,7 @@ pub fn move_destination(dirs: &KnownDirs, from: &str, to: &str) -> Result<String
     Ok(final_destination(&from, to)?.display().to_string())
 }
 
-pub fn file_move(
-    dirs: &KnownDirs,
-    backups: &Path,
-    from: &str,
-    to: &str,
-) -> Result<String, String> {
+pub fn file_move(dirs: &KnownDirs, backups: &Path, from: &str, to: &str) -> Result<String, String> {
     let from = resolve_path(from, dirs)?;
     let meta = fs::symlink_metadata(&from)
         .map_err(|e| format!("No se pudo abrir '{}': {e}", from.display()))?;
@@ -176,7 +172,10 @@ pub fn file_move(
     let mut saved = None;
     if let Ok(existing) = fs::symlink_metadata(&target) {
         if existing.is_dir() || meta.is_dir() {
-            return Err(format!("Ya existe '{}'; no se sobrescribe", target.display()));
+            return Err(format!(
+                "Ya existe '{}'; no se sobrescribe",
+                target.display()
+            ));
         }
         saved = Some(backup(backups, &target)?);
     }
@@ -376,9 +375,11 @@ mod tests {
         assert_eq!(file_read(&dirs, "nota.txt", 0).unwrap(), "dos");
         let old = fs::read_dir(&backups).unwrap().next().unwrap().unwrap();
         assert_eq!(fs::read_to_string(old.path()).unwrap(), "  uno\n");
-        assert!(!fs::read_dir(&t.0)
+        assert!(!fs::read_dir(&t.0).unwrap().any(|e| e
             .unwrap()
-            .any(|e| e.unwrap().file_name().to_string_lossy().contains("tmp")));
+            .file_name()
+            .to_string_lossy()
+            .contains("tmp")));
 
         file_write(&dirs, &backups, "largo.txt", &"á".repeat(9000)).unwrap();
         let first = file_read(&dirs, "largo.txt", 0).unwrap();

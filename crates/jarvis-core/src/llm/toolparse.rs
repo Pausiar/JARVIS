@@ -121,8 +121,7 @@ impl StreamFilter {
                         &[THINK_OPEN, CALL_OPEN, FUNC_OPEN, FENCE]
                     };
                     let keep = partial_suffix(&self.pending, tags);
-                    let visible: String =
-                        self.pending.drain(..self.pending.len() - keep).collect();
+                    let visible: String = self.pending.drain(..self.pending.len() - keep).collect();
                     self.emit(&mut out, &visible);
                     break;
                 }
@@ -451,10 +450,9 @@ pub fn validate_args(schema: &Value, args: Value) -> Result<Value, String> {
             if let Some(options) = spec.get("enum").and_then(Value::as_array) {
                 if !options.contains(value) {
                     let found = value.as_str().and_then(|s| {
-                        options.iter().find(|o| {
-                            o.as_str()
-                                .is_some_and(|o| o.eq_ignore_ascii_case(s.trim()))
-                        })
+                        options
+                            .iter()
+                            .find(|o| o.as_str().is_some_and(|o| o.eq_ignore_ascii_case(s.trim())))
                     });
                     match found {
                         Some(o) => *value = o.clone(),
@@ -535,7 +533,8 @@ mod tests {
         assert_eq!(calls[1].arguments, r#"{"level":"5"}"#);
         assert_ne!(calls[0].id, calls[1].id);
         // Formato Qwen: función dentro de tool_call.
-        let text = "<tool_call><function=open_app><parameter=name>x</parameter></function></tool_call>";
+        let text =
+            "<tool_call><function=open_app><parameter=name>x</parameter></function></tool_call>";
         assert_eq!(extract_text_tool_calls(text, &known()).1.len(), 1);
     }
 

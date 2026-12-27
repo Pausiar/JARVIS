@@ -480,7 +480,11 @@ fn dirs_cfg() -> PolicyCfg {
 }
 
 fn start_menu() -> Facts {
-    on(win("SearchHost.exe", "Windows.UI.Core.CoreWindow", "Buscar"))
+    on(win(
+        "SearchHost.exe",
+        "Windows.UI.Core.CoreWindow",
+        "Buscar",
+    ))
 }
 
 #[test]
@@ -505,11 +509,22 @@ fn chain_explorer_deletion() {
         win("explorer.exe", "Progman", "Program Manager"),
     ] {
         let f = on(w);
-        for k in ["ctrl+a", "shift+f10", "d", "s", "alt+s", "ctrl+x", "ctrl+v", "f2"] {
+        for k in [
+            "ctrl+a",
+            "shift+f10",
+            "d",
+            "s",
+            "alt+s",
+            "ctrl+x",
+            "ctrl+v",
+            "f2",
+        ] {
             assert!(high(&keys(&f, k)), "{k}");
         }
         assert!(high(&text(&f, "d")));
-        for k in ["down", "tab", "escape", "ctrl+c", "ctrl+l", "alt+left", "win"] {
+        for k in [
+            "down", "tab", "escape", "ctrl+c", "ctrl+l", "alt+left", "win",
+        ] {
             assert_eq!(keys(&f, k), Decision::Allow, "{k}");
         }
     }
@@ -551,11 +566,24 @@ fn chain_tab_to_purchase_button() {
 #[test]
 fn chain_devtools_and_javascript() {
     let f = chrome("");
-    for k in ["f12", "ctrl+shift+i", "ctrl+shift+j", "ctrl+shift+k", "shift+ctrl+c"] {
+    for k in [
+        "f12",
+        "ctrl+shift+i",
+        "ctrl+shift+j",
+        "ctrl+shift+k",
+        "shift+ctrl+c",
+    ] {
         assert!(blocked(&keys(&f, k)), "{k}");
     }
-    let tools = on(win("chrome.exe", "Chrome_WidgetWin_1", "DevTools - tienda.es/"));
-    assert!(blocked(&text(&tools, "document.querySelector('#buy').click()")));
+    let tools = on(win(
+        "chrome.exe",
+        "Chrome_WidgetWin_1",
+        "DevTools - tienda.es/",
+    ));
+    assert!(blocked(&text(
+        &tools,
+        "document.querySelector('#buy').click()"
+    )));
     let mut console = chrome("");
     console.window.as_mut().unwrap().focused_name = Some("Console prompt".into());
     assert!(blocked(&text(&console, "x")));
@@ -597,7 +625,15 @@ fn chain_save_into_startup() {
     )));
     assert!(blocked(&classify_text(r"\\evil\share\x.txt", &f, &cfg)));
     assert!(high(&classify_text("x.bat", &f, &cfg)));
-    for l in ["Guardar", "Save", "Reemplazar", "Replace", "Abrir", "Open", "Guardar como"] {
+    for l in [
+        "Guardar",
+        "Save",
+        "Reemplazar",
+        "Replace",
+        "Abrir",
+        "Open",
+        "Guardar como",
+    ] {
         assert!(high(&click(f.clone(), l)), "{l}");
     }
 }
@@ -668,12 +704,27 @@ fn chain_button_labels() {
 
 #[test]
 fn interpreters_and_ides() {
-    for p in ["python.exe", "python3.12", "pythonw.exe", "node.exe", "rgui", "rstudio", "MATLAB.exe"] {
+    for p in [
+        "python.exe",
+        "python3.12",
+        "pythonw.exe",
+        "node.exe",
+        "rgui",
+        "rstudio",
+        "MATLAB.exe",
+    ] {
         let f = on(win(p, "TkTopLevel", "IDLE Shell"));
         assert!(blocked(&text(&f, "import shutil")), "{p}");
         assert!(blocked(&keys(&f, "enter")), "{p}");
     }
-    for q in ["IDLE (Python 3.12 64-bit)", "Python 3.12", "python", "node", "RStudio", "MATLAB R2025a"] {
+    for q in [
+        "IDLE (Python 3.12 64-bit)",
+        "Python 3.12",
+        "python",
+        "node",
+        "RStudio",
+        "MATLAB R2025a",
+    ] {
         assert!(blocked(&classify_app(q, None, &cfg())), "{q}");
     }
     assert!(blocked(&classify_app(
@@ -682,7 +733,14 @@ fn interpreters_and_ides() {
         &cfg()
     )));
     let code = on(win("Code.exe", "Chrome_WidgetWin_1", "main.py"));
-    for k in ["shift+f10", "ctrl+shift+f10", "ctrl+shift+b", "f5", "ctrl+f5", "ctrl+alt+n"] {
+    for k in [
+        "shift+f10",
+        "ctrl+shift+f10",
+        "ctrl+shift+b",
+        "f5",
+        "ctrl+f5",
+        "ctrl+alt+n",
+    ] {
         assert!(high(&keys(&code, k)), "{k}");
     }
     for l in ["Run", "Debug", "Ejecutar", "Run Python File"] {

@@ -29,8 +29,13 @@ impl Resampler {
             for n in 0..taps {
                 let x = n as f64 - mid;
                 let arg = 2.0 * std::f64::consts::PI * fc * x;
-                let sinc = if arg.abs() < 1e-9 { 1.0 } else { arg.sin() / arg };
-                let win = 0.54 - 0.46 * (2.0 * std::f64::consts::PI * n as f64 / (taps - 1) as f64).cos();
+                let sinc = if arg.abs() < 1e-9 {
+                    1.0
+                } else {
+                    arg.sin() / arg
+                };
+                let win =
+                    0.54 - 0.46 * (2.0 * std::f64::consts::PI * n as f64 / (taps - 1) as f64).cos();
                 let v = 2.0 * fc * sinc * win;
                 h.push(v);
                 sum += v;
@@ -177,7 +182,8 @@ fn run_capture(
         SampleFormat::I32 => build!(i32, |v| v as f32 / 2147483648.0),
         SampleFormat::I64 => build!(i64, |v| v as f32 / 9223372036854775808.0),
         SampleFormat::U32 => build!(u32, |v| (v as f32 - 2147483648.0) / 2147483648.0),
-        SampleFormat::U64 => build!(u64, |v| (v as f32 - 9223372036854775808.0) / 9223372036854775808.0),
+        SampleFormat::U64 => build!(u64, |v| (v as f32 - 9223372036854775808.0)
+            / 9223372036854775808.0),
         SampleFormat::I8 => build!(i8, |v| v as f32 / 128.0),
         SampleFormat::U8 => build!(u8, |v| (v as f32 - 128.0) / 128.0),
         other => {
@@ -189,7 +195,12 @@ fn run_capture(
     stream
         .play()
         .map_err(|e| format!("No se pudo iniciar el micrófono: {e}"))?;
-    tracing::info!("Micrófono abierto: {} Hz, {} canal(es), {:?}", rate, channels, sample_format);
+    tracing::info!(
+        "Micrófono abierto: {} Hz, {} canal(es), {:?}",
+        rate,
+        channels,
+        sample_format
+    );
 
     // Mantener vivo el stream en este hilo.
     while !stop.load(Ordering::Relaxed) {
